@@ -64,7 +64,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/paddlex-models
-          key: paddlex-PP-OCRv6-small-onnx-v1
+          key: paddlex-PP-OCRv6-small-onnx-${{ hashFiles('tools/ci/fetch-paddlex-models.ps1') }}
 
       - name: Fetch official models (SHA-256 pinned, weights are not stored in the repo)
         shell: pwsh

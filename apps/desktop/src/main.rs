@@ -107,17 +107,26 @@ struct Desktop {
 
 impl Desktop {
     fn start(capture_available: bool) -> Self {
+        let app = Self::from_engine(capture_available, Engine::load());
+        #[cfg(windows)]
+        let app = Self {
+            shell: shell::Shell::start(app.can_capture()),
+            ..app
+        };
+        app
+    }
+
+    fn from_engine(
+        capture_available: bool,
+        engine: Result<Engine, Box<dyn std::error::Error>>,
+    ) -> Self {
         let mut app = Self {
             capture_available,
             ..Default::default()
         };
-        match Engine::load() {
+        match engine {
             Ok(engine) => app.engine = Some(engine),
             Err(error) => app.error = Some(format!("初始化失败：{error}")),
-        }
-        #[cfg(windows)]
-        {
-            app.shell = shell::Shell::start(app.can_capture());
         }
         app
     }
@@ -416,12 +425,11 @@ mod tests {
     }
 
     #[test]
-    fn without_model_ui_reports_unloaded_and_disables_actions() {
-        let mut harness = harness_for(Desktop::default());
+    fn model_load_failure_shows_error_and_disables_actions() {
+        let mut harness = harness_for(Desktop::from_engine(true, Err("模型文件缺失".into())));
         harness.run();
         harness.get_by_label("PP-OCRv6 · 模型未加载");
-        #[cfg(windows)]
-        harness.get_by_label("当前进程未处于 Per-Monitor V2 DPI 模式，截图已禁用");
+        harness.get_by_label("初始化失败：模型文件缺失");
         assert!(
             harness
                 .get_by_label(capture_button_label())
@@ -434,16 +442,27 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
-        assert!(harness.query_by_label_contains("初始化失败").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_dpi_mode_disables_capture_with_loaded_model() {
+        let engine = stub_engine(text_result("ok"));
+        let mut harness = harness_for(Desktop::from_engine(false, Ok(engine)));
+        harness.run();
+        harness.get_by_label("当前进程未处于 Per-Monitor V2 DPI 模式，截图已禁用");
+        assert!(
+            harness
+                .get_by_label(capture_button_label())
+                .accesskit_node()
+                .is_disabled()
+        );
     }
 
     #[test]
     fn loaded_model_ui_reports_size_and_enables_capture_only() {
-        let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(text_result("ok"))),
-            capture_available: true,
-            ..Default::default()
-        });
+        let engine = stub_engine(text_result("ok"));
+        let mut harness = harness_for(Desktop::from_engine(true, Ok(engine)));
         harness.run();
         harness.get_by_label("PP-OCRv6 Small · 拖入 PNG 或 JPEG 图片识别");
         assert!(
@@ -561,53 +580,45 @@ mod tests {
 
     #[test]
     fn editing_text_clears_pending_and_late_result_is_ignored() {
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let started = Arc::new(AtomicBool::new(false));
-        let backend_started = Arc::clone(&started);
-        let backend_release = Arc::clone(&release);
+        let (started, wait_started) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel();
         let mut harness = harness_for(Desktop {
             engine: Some(stub_engine(move |request| {
-                backend_started.store(true, Ordering::SeqCst);
-                let (lock, condvar) = &*backend_release;
-                let mut released = lock.lock().unwrap();
-                while !*released {
-                    released = condvar.wait(released).unwrap();
-                }
+                started.send(()).unwrap();
+                wait_release.recv().unwrap();
                 Ok(result_with_text(request, "迟到的结果"))
             })),
             ..Default::default()
         });
         harness.run();
         drop_file(&mut harness, &test_png());
-        let wait_start = Instant::now();
-        loop {
-            harness.step();
-            if started.load(Ordering::SeqCst) {
-                break;
-            }
-            assert!(wait_start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(2));
-        }
         harness.step();
+        wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(harness.state().pending, Some(Generation(1)));
         harness.get_by_label("PP-OCRv6 Small · 正在识别…");
 
         let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
         editor.click();
         editor.type_text("手工输入");
-        for _ in 0..6 {
-            harness.step();
-        }
+        pump_until(&mut harness, Duration::from_secs(5), |app| {
+            app.text == "手工输入"
+        });
         assert_eq!(harness.state().text, "手工输入");
         assert_eq!(harness.state().pending, None);
 
-        *release.0.lock().unwrap() = true;
-        release.1.notify_all();
-        let drain_start = Instant::now();
-        while drain_start.elapsed() < Duration::from_millis(250) {
-            harness.step();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        release.send(()).unwrap();
+        let result = harness
+            .state()
+            .engine
+            .as_ref()
+            .unwrap()
+            .worker
+            .recv_timeout(Duration::from_secs(5))
+            .expect("late OCR result never arrived")
+            .unwrap();
+        assert_eq!(result.text(), "迟到的结果");
+        harness.state_mut().receive(Ok(result));
+        harness.step();
         assert_eq!(harness.state().text, "手工输入");
         assert_eq!(harness.state().error, None);
     }

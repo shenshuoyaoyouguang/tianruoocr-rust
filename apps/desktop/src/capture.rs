@@ -158,6 +158,10 @@ mod tests {
         output.textures_delta.clear();
         assert!(matches!(polled, Err(OcrError::Backend(message)) if message == "popup failed"));
         assert!(matches!(capture, Capture::Idle));
+        let commands = &output.viewport_output[&eframe::egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&ViewportCommand::Visible(true)));
+        assert!(commands.contains(&ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&ViewportCommand::Focus));
     }
 
     #[test]

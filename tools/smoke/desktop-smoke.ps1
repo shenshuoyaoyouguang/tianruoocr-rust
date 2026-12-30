@@ -27,7 +27,7 @@
 .PARAMETER Fixture
     PNG with known text: apps/desktop/tests/fixtures/ocr_sample.png.
 .PARAMETER OutDir
-    Where logs, UIA dumps and screenshots are written (uploaded as CI artifact).
+    Where local diagnostics and UIA dumps are written. CI uploads only summary.txt.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
@@ -43,6 +43,8 @@ $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $ModelsDir = (Resolve-Path -LiteralPath $ModelsDir).Path
 $Fixture = (Resolve-Path -LiteralPath $Fixture).Path
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$SummaryFile = Join-Path $OutDir "summary.txt"
+Set-Content -LiteralPath $SummaryFile -Value "" -NoNewline -Encoding UTF8
 $LogFile = Join-Path $OutDir "smoke.log"
 Set-Content -LiteralPath $LogFile -Value "" -Encoding UTF8
 
@@ -51,17 +53,18 @@ $ExpectedText = "天若 OCR 测试样例 2026`n第二行：实机验收 ABC 123"
 
 function Say([string]$Message) {
     $line = "[{0}] {1}" -f (Get-Date -Format "HH:mm:ss.fff"), $Message
-    Write-Output $line
     Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
 }
 
 $script:Passed = 0
 $script:Failed = 0
 $script:Skipped = 0
-$script:Results = New-Object System.Collections.ArrayList
 
 function Record([string]$Status, [string]$Name, [string]$Detail) {
-    [void]$script:Results.Add([pscustomobject]@{ Status = $Status; Name = $Name; Detail = $Detail })
+    # Details may contain clipboard text, OCR results or local paths.
+    $summary = "$Status $Name"
+    Write-Output $summary
+    Add-Content -LiteralPath $SummaryFile -Value $summary -Encoding UTF8
     switch ($Status) {
         "PASS" { $script:Passed++ }
         "FAIL" { $script:Failed++ }
@@ -158,7 +161,6 @@ public class TWInput {
 }
 "@
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
@@ -293,8 +295,13 @@ function Clear-Editor($Window) {
     $r = $edit.Current.BoundingRectangle
     $cx = [int]($r.X + $r.Width / 2); $cy = [int]($r.Y + $r.Height / 2)
     [void][TW]::SetCursorPos($cx, $cy); Start-Sleep -Milliseconds 120
-    [TW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60
-    [TW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+    try {
+        [TW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 60
+    } finally {
+        [TW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    Start-Sleep -Milliseconds 200
     [TWInput]::Chord([byte[]]@(0x11), 0x41)   # Ctrl+A
     Start-Sleep -Milliseconds 150
     [TWInput]::Vk(0x2E, $false); Start-Sleep -Milliseconds 60; [TWInput]::Vk(0x2E, $true)
@@ -314,18 +321,6 @@ function Get-OverlayRect([int]$ProcessId, [int]$ScreenW, [int]$ScreenH, [int]$Ti
     return $null
 }
 
-function Save-DesktopShot([string]$Path) {
-    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
-    $bmp = New-Object System.Drawing.Bitmap $vs.Width, $vs.Height
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    try {
-        $g.CopyFromScreen($vs.X, $vs.Y, 0, 0, $vs.Size)
-        $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-    } finally {
-        $g.Dispose(); $bmp.Dispose()
-    }
-}
-
 function Set-AppForeground([int]$ProcessId) {
     $hwnd = [TW]::FindWindow("天若 OCR", [uint32]$ProcessId)
     if ($hwnd -ne [IntPtr]::Zero) { [void][TW]::SetForegroundWindow($hwnd) }
@@ -343,10 +338,6 @@ $target = $null
 $exitCode = 1
 
 try {
-    Say ("host: " + [System.Environment]::OSVersion.VersionString + " / user=" + [System.Environment]::UserName + " / session=" + [System.Diagnostics.Process]::GetCurrentProcess().SessionId)
-    Say ("exe: $Exe")
-    Say ("models: $ModelsDir")
-    Say ("fixture: $Fixture")
     $screens = [System.Windows.Forms.Screen]::AllScreens
     $primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     Say ("screens: count={0} primary={1}x{2} virtual={3}" -f $screens.Count, $primary.Width, $primary.Height, [System.Windows.Forms.SystemInformation]::VirtualScreen)
@@ -357,8 +348,9 @@ try {
     # ------------------------------------------------------------------ 1. missing models
     $stepName = "startup-missing-models"
     try {
-        $missing = Join-Path $OutDir "does-not-exist-models"
-        if (Test-Path -LiteralPath $missing) { Remove-Item -Recurse -Force -LiteralPath $missing }
+        do {
+            $missing = Join-Path $OutDir ("missing-models-" + [Guid]::NewGuid().ToString("N"))
+        } while (Test-Path -LiteralPath $missing)
         $app = Start-App $Exe @{ TIANRUO_PADDLE_MODELS = $missing; TIANRUO_OCR_MODEL = "small" } (Join-Path $OutDir "missing")
         $win = Get-AppWindow $app.Id 20000
         if ($null -eq $win) { throw ("main window not found within 20s; hasExited=" + $app.HasExited + "; stderr=" + (Get-Content -Raw -ErrorAction SilentlyContinue (Join-Path $OutDir "missing.err.log"))) }
@@ -444,7 +436,6 @@ try {
             if ($null -eq $found) { throw "Ctrl+Shift+F4 did not bring up a fullscreen selection overlay within 8s" }
             $r = $found.Rect
             Say ("  overlay rect=({0},{1})-({2},{3}) w={4} h={5} after {6} ms" -f $r.Left, $r.Top, $r.Right, $r.Bottom, ($r.Right - $r.Left), ($r.Bottom - $r.Top), $found.ElapsedMs)
-            Save-DesktopShot (Join-Path $OutDir "overlay.png")
 
             [TWInput]::Vk(0x1B, $false); Start-Sleep -Milliseconds 60; [TWInput]::Vk(0x1B, $true)
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -508,14 +499,18 @@ try {
                 Say ("  drag screen ({0},{1})->({2},{3}) on the selection popup" -f $x0, $y0, $x1, $y1)
 
                 [void][TW]::SetCursorPos($x0, $y0); Start-Sleep -Milliseconds 150
-                [TW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120
-                $steps = 15
-                for ($i = 1; $i -le $steps; $i++) {
-                    [void][TW]::SetCursorPos([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps))
-                    Start-Sleep -Milliseconds 15
+                try {
+                    [TW]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+                    Start-Sleep -Milliseconds 120
+                    $steps = 15
+                    for ($i = 1; $i -le $steps; $i++) {
+                        [void][TW]::SetCursorPos([int]($x0 + ($x1 - $x0) * $i / $steps), [int]($y0 + ($y1 - $y0) * $i / $steps))
+                        Start-Sleep -Milliseconds 15
+                    }
+                    Start-Sleep -Milliseconds 180
+                } finally {
+                    [TW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
                 }
-                Start-Sleep -Milliseconds 180
-                [TW]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
 
                 $res = Wait-Snapshot $win { param($s) ((Normalize $s.Edit) -like "*天若 OCR 测试样例 2026*") -and ((Normalize $s.Edit) -like "*第二行：实机验收 ABC 123*") } 15000
                 Save-UiaDump $res.Snapshot (Join-Path $OutDir "selection-uia.txt")
@@ -568,10 +563,6 @@ try {
     Stop-Quiet $app
 }
 
-Say "================ SUMMARY ================"
-foreach ($r in $script:Results) {
-    Say ("{0,-4} {1,-26} {2}" -f $r.Status, $r.Name, $r.Detail)
-}
 Say ("passed={0} failed={1} skipped={2}" -f $script:Passed, $script:Failed, $script:Skipped)
 if ($script:Failed -eq 0 -and $script:Passed -gt 0) { $exitCode = 0 }
 exit $exitCode
