@@ -3,9 +3,13 @@ use tianruo_core::{ImageInput, OcrError, Point};
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod selection;
+#[cfg(windows)]
 mod window;
 #[cfg(windows)]
 pub use capture::capture_virtual_screen;
+#[cfg(windows)]
+pub use selection::select_screen_region;
 #[cfg(windows)]
 pub use window::{
     dpi_awareness_is_per_monitor_v2, hide_active_window, set_per_monitor_v2_dpi_awareness,
@@ -46,6 +50,44 @@ pub fn capture_virtual_screen() -> Result<CapturedDesktop, OcrError> {
     Err(OcrError::Backend(
         "Desktop capture is supported only on Windows".into(),
     ))
+}
+
+#[cfg(not(windows))]
+pub fn select_screen_region(
+    _hwnd: isize,
+    _cancelled: &std::sync::mpsc::Receiver<()>,
+) -> Result<Option<ImageInput>, OcrError> {
+    Err(OcrError::Backend(
+        "Screen selection requires Windows".into(),
+    ))
+}
+
+#[cfg(any(windows, test))]
+impl CapturedDesktop {
+    // Mouse messages carry physical screen coordinates, including negative origins.
+    fn local_point(&self, screen: Point) -> Point {
+        Point {
+            x: screen
+                .x
+                .saturating_sub(self.origin.x)
+                .clamp(0, self.image.width() as i32),
+            y: screen
+                .y
+                .saturating_sub(self.origin.y)
+                .clamp(0, self.image.height() as i32),
+        }
+    }
+
+    fn crop_drag(&self, a: Point, b: Point) -> Result<Option<ImageInput>, OcrError> {
+        if a.x == b.x || a.y == b.y {
+            return Ok(None);
+        }
+        let origin = Point {
+            x: self.origin.x + a.x.min(b.x),
+            y: self.origin.y + a.y.min(b.y),
+        };
+        crop_region(self, origin, a.x.abs_diff(b.x), a.y.abs_diff(b.y)).map(Some)
+    }
 }
 
 fn reserve_screen_buffer(size: usize) -> Result<Vec<u8>, OcrError> {
@@ -99,6 +141,22 @@ mod tests {
             origin: Point { x: -2, y: -1 },
             image: ImageInput::new(3, 2, 16, PixelFormat::Bgra8, (0..32).collect()).unwrap(),
         }
+    }
+
+    #[test]
+    fn reverse_drag_uses_physical_pixels_across_negative_origin() {
+        let desktop = desktop();
+        let a = desktop.local_point(Point { x: 1, y: 1 });
+        let b = desktop.local_point(Point { x: -1, y: 0 });
+        assert_eq!(a, Point { x: 3, y: 2 });
+        assert_eq!(b, Point { x: 1, y: 1 });
+        let crop = desktop.crop_drag(a, b).unwrap().unwrap();
+        assert_eq!(crop.bytes(), &desktop.image.bytes()[20..28]);
+        assert!(desktop.crop_drag(a, a).unwrap().is_none());
+        assert_eq!(
+            desktop.local_point(Point { x: -20, y: 10 }),
+            Point { x: 0, y: 2 }
+        );
     }
 
     #[test]

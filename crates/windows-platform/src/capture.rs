@@ -13,9 +13,9 @@ use windows::Win32::{
 };
 
 #[derive(Default)]
-struct CaptureHandles {
+pub(super) struct CaptureHandles {
     screen: HDC,
-    memory: HDC,
+    pub(super) memory: HDC,
     bitmap: HBITMAP,
 }
 
@@ -37,6 +37,10 @@ impl Drop for CaptureHandles {
 }
 
 pub fn capture_virtual_screen() -> Result<CapturedDesktop, OcrError> {
+    capture_with_bitmap().map(|(desktop, _)| desktop)
+}
+
+pub(super) fn capture_with_bitmap() -> Result<(CapturedDesktop, CaptureHandles), OcrError> {
     let (origin, width, height) = unsafe {
         (
             Point {
@@ -73,7 +77,7 @@ pub fn capture_virtual_screen() -> Result<CapturedDesktop, OcrError> {
     };
     // All handles are owned locally. GetDIBits writes height DWORD-aligned
     // rows of width * 4 bytes into the checked buffer above.
-    unsafe {
+    let handles = unsafe {
         let mut handles = CaptureHandles {
             screen: GetDC(None),
             ..Default::default()
@@ -123,7 +127,11 @@ pub fn capture_virtual_screen() -> Result<CapturedDesktop, OcrError> {
                 "GetDIBits read {rows} of {height} rows"
             )));
         }
-    }
+        if SelectObject(handles.memory, handles.bitmap.into()).is_invalid() {
+            return Err(OcrError::Backend("Selecting capture bitmap failed".into()));
+        }
+        handles
+    };
     // BI_RGB leaves the high byte unused. Screen pixels are opaque.
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
@@ -135,5 +143,5 @@ pub fn capture_virtual_screen() -> Result<CapturedDesktop, OcrError> {
         PixelFormat::Bgra8,
         bytes,
     )?;
-    Ok(CapturedDesktop { origin, image })
+    Ok((CapturedDesktop { origin, image }, handles))
 }

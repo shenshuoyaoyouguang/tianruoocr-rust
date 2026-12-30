@@ -129,13 +129,10 @@ mod native {
                     if close {
                         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     }
-                    if let Capture::Selecting { was_fullscreen, .. } = &self.capture {
-                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(*was_fullscreen));
-                    }
                     self.capture = Capture::Idle;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 }
-                Some(Action::Show) if !matches!(self.capture, Capture::Waiting(_)) => {
+                Some(Action::Show) if !matches!(self.capture, Capture::Waiting { .. }) => {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);

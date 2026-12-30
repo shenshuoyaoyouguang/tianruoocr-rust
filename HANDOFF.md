@@ -20,7 +20,7 @@
 - 旧项目文件没有修改。`OcrLib/`、`OcrLiteLib/`、`tianruoocr-master/`、根 `README.md` 仍保持原样。
 - 没有提交前，Git 状态只应显示 `?? rust/`。如果还有其他变更，先检查是否是用户工作，严禁顺手丢弃。
 - 模型权重没有放进仓库。此前使用官方 PaddleOCR 下载到用户目录 `~/.paddlex/official_models` 的模型做测试。
-- 实际 Windows 图形会话没有运行。Windows MSVC 目标交叉编译通过，不等同于真实 Windows 的截图、IME、托盘、热键或多屏 DPI 验收。
+- 用户已在 Windows 实机验收，除截图区域选择交互外其余项目通过。选区现已改为桌面物理像素上的鼠标拖框并直接返回框内图像，本轮修改仍需 Windows 实机复测，尤其是混合 DPI 多屏。
 
 ## 为什么这样设计
 
@@ -62,7 +62,7 @@ rust/
 - `OcrBackend` 接收 `OcrRequest`，结果必须回显 generation。
 - `OcrWorker` 只保留最新待处理任务，旧任务结果会被丢弃。`Drop` 是非阻塞的，显式 `shutdown` 才会 join。
 - `PaddleOcr::load(root, ModelSize, intra_threads)` 读取 PaddleX 模型目录内的 `inference.onnx` 和 `inference.yml`。
-- `Capture::start(ctx, frame)` 从 eframe 当前窗口句柄开始。Windows capture 先在 UI 线程发出 hide，再在后台线程等窗口不可见并 `DwmFlush`，之后 GDI 才截图。
+- `Capture::start(ctx, frame)` 从 eframe 当前窗口句柄开始。Windows capture 先隐藏主窗口并等待 `DwmFlush`，再用 GDI 捕获虚拟桌面。Win32 选择窗口按物理像素覆盖虚拟桌面，鼠标拖动绘制边框，松开后只将边框内裁剪图送入 OCR。
 - Per-Monitor V2 DPI awareness 在 eframe 创建窗口之前设置。如果设置失败而现有线程 context 不是 PMv2，截图按钮必须禁用。
 
 ## 模型信息和运行
@@ -146,7 +146,7 @@ cargo run --release -p tianruo-paddle-ocr --features benchmark \
 
 1. 找到旧版 PP-OCRv3/v2 权重以及真实用户截屏标注集，固定相同输入比较 old/new CER、WER、漏框、行序、冷启动、p50/p95 和 RSS。没有这两项不能判定质量 non-regression。
 2. 评估 PP-OCRv6 text-line orientation 模型。当前 Rust `PaddleOcr` 实现 detector + crop + CTC decoder，没有迁移旧版 AngleNet/text orientation classifier。旋转 90/180 度文本可能受影响。
-3. Windows 10/11 实机 smoke test。确认混合 DPI 多屏 GDI 截图、隐藏窗口时序、拖选映射、剪贴板、IME、Ctrl+Shift+F4、tray menu、close-to-tray。
+3. 复测 Windows 10/11 区域框选改动。确认混合 DPI 多屏时边框与鼠标一致、只识别框内区域、取消/托盘隐藏正常；既有剪贴板、IME、Ctrl+Shift+F4、tray menu、close-to-tray 验收已由用户报告通过。
 
 ### P1，发布前
 

@@ -190,8 +190,10 @@ impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
         self.poll_shell(ctx, _frame);
-        if let Err(error) = self.capture.poll(ctx) {
-            self.error = Some(format!("截图失败：{error}"));
+        match self.capture.poll(ctx) {
+            Ok(Some(image)) => self.submit_image(image),
+            Ok(None) => {}
+            Err(error) => self.error = Some(format!("截图失败：{error}")),
         }
         if !matches!(self.capture, capture::Capture::Idle) {
             return;
@@ -218,11 +220,6 @@ impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
             if !matches!(self.capture, capture::Capture::Idle) {
-                match self.capture.show(ui) {
-                    Ok(Some(image)) => self.submit_image(image),
-                    Ok(None) => {}
-                    Err(error) => self.error = Some(format!("截图失败：{error}")),
-                }
                 return;
             }
             ui.horizontal_wrapped(|ui| {
