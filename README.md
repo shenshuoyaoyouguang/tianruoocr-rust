@@ -30,3 +30,11 @@ TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small c
 ```
 
 Run the opt-in official-model comparison using `TIANRUO_PADDLE_MODELS` and `TIANRUO_OCR_FIXTURE` before `cargo test -p tianruo-paddle-ocr --test official`. Local CPU smoke data and limits are in `benchmarks/ppocrv6-linux-smoke.md`.
+
+## Testing and CI
+
+- **Headless tests** (`cargo test --workspace --locked`): logic unit tests, `egui_kittest` UI tests that drive the real `eframe::App` (drop, edit, copy, error states, stale-result filtering), and capture selection/crop tests. These run on any machine without a display.
+- **Opt-in real-model tests** (`cargo test -p tianruo-desktop -- --ignored`): need `TIANRUO_PADDLE_MODELS`, `TIANRUO_OCR_MODEL` and `TIANRUO_OCR_FIXTURE`; the fixture default is `apps/desktop/tests/fixtures/ocr_sample.png` (synthetic text, no private screenshots).
+- **Model fetch**: `pwsh tools/ci/fetch-paddlex-models.ps1 [-Destination <dir>]` downloads the official PP-OCRv6 small ONNX detector/recognizer from PaddleX BOS, verifies pinned SHA-256 archives and installs the `PP-OCRv6_small_{det,rec}_onnx` layout. Weights are never committed.
+- **`.github/workflows/ci.yml`** (hosted `windows-latest`): fmt, clippy (`-D warnings`), headless tests, release build, plus a real-model job that runs the ignored tests and a benchmark smoke on the fixture.
+- **`.github/workflows/desktop-smoke.yml`** (self-hosted, `workflow_dispatch` / weekly): runs the whole suite on one persistent interactive Windows machine and then `tools/smoke/desktop-smoke.ps1`, which checks missing-model startup errors, model-ready state, drag-and-drop OCR, clipboard copy, `Ctrl+Shift+F4` overlay + Esc, drag-selection OCR alignment and close-to-tray through UI Automation. Runner labels: `self-hosted`, `windows`, `x64`, `tianruo-desktop`; it must run interactively (not as a service) on an unlocked desktop, single monitor at 100% scaling (other layouts report the selection step as SKIP). Tray menu clicks, IME behaviour and multi-monitor mixed-DPI capture remain manual checks.

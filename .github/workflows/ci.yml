@@ -1,0 +1,95 @@
+name: CI
+
+# Hosted, reproducible checks for every push / pull request:
+#   - check:       fmt, clippy, headless tests (logic + egui_kittest UI + capture selection), release build
+#   - ocr-models:  opt-in real-model tests against the official PaddleX PP-OCRv6 small ONNX models
+#                  (weights are downloaded at run time with pinned SHA-256, never committed) plus a benchmark smoke.
+# Desktop-only behaviour (tray, global hotkey, clipboard, screen capture) is covered by
+# .github/workflows/desktop-smoke.yml on a self-hosted interactive Windows machine.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt / clippy / headless tests / release build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test --workspace --locked (headless UI and capture tests)
+        run: cargo test --workspace --locked
+
+      - name: cargo build --release
+        run: cargo build --workspace --release --locked
+
+  ocr-models:
+    name: real PP-OCRv6 small models (golden fixture + benchmark)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache official PaddleX models
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/paddlex-models
+          key: paddlex-PP-OCRv6-small-onnx-v1
+
+      - name: Fetch official models (SHA-256 pinned, weights are not stored in the repo)
+        shell: pwsh
+        run: |
+          ./tools/ci/fetch-paddlex-models.ps1 -Destination "$env:RUNNER_TEMP/paddlex-models"
+          @(
+            "TIANRUO_PADDLE_MODELS=$env:RUNNER_TEMP\paddlex-models"
+            "TIANRUO_OCR_MODEL=small"
+            "TIANRUO_OCR_FIXTURE=$env:GITHUB_WORKSPACE\apps\desktop\tests\fixtures\ocr_sample.png"
+          ) | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Real-model tests (opt-in ignored tests of tianruo-desktop)
+        run: cargo test -p tianruo-desktop --locked -- --ignored
+
+      - name: Benchmark smoke
+        shell: pwsh
+        run: |
+          $out = cargo run -p tianruo-paddle-ocr --locked --features benchmark --example benchmark -- "$env:TIANRUO_PADDLE_MODELS" "$env:TIANRUO_OCR_FIXTURE" small 1 5 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) { exit $code }
+          $checks = @("model=Small", "天若 OCR 测试样例 2026", "第二行：实机验收 ABC 123")
+          foreach ($needle in $checks) {
+            if ($out -notmatch [regex]::Escape($needle)) {
+              Write-Error "benchmark output is missing expected text: $needle"
+              exit 1
+            }
+          }

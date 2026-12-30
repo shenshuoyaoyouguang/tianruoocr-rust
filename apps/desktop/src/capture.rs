@@ -81,6 +81,7 @@ fn window_handle(_: &eframe::Frame) -> Result<isize, OcrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tianruo_core::PixelFormat;
 
     #[test]
     fn disconnected_capture_resets_capture_state() {
@@ -113,5 +114,66 @@ mod tests {
                 .contains(&ViewportCommand::Visible(true))
         );
         assert!(matches!(capture, Capture::Idle));
+    }
+    fn sample_image() -> ImageInput {
+        ImageInput::new(2, 1, 6, PixelFormat::Rgb8, vec![1, 2, 3, 4, 5, 6]).unwrap()
+    }
+
+    #[test]
+    fn selection_result_is_returned_and_capture_returns_to_idle() {
+        let (tx, result) = mpsc::channel();
+        tx.send(Ok(Some(sample_image()))).unwrap();
+        let mut capture = Capture::Waiting {
+            result,
+            _cancel: mpsc::channel().0,
+        };
+        let ctx = Context::default();
+        let mut selected = None;
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            selected = capture.poll(&ctx).unwrap();
+        });
+        output.textures_delta.clear();
+        let image = selected.expect("crop should be handed back to the UI");
+        assert_eq!(image.bytes(), &[1, 2, 3, 4, 5, 6]);
+        assert!(matches!(capture, Capture::Idle));
+        let commands = &output.viewport_output[&eframe::egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&ViewportCommand::Visible(true)));
+        assert!(commands.contains(&ViewportCommand::Focus));
+    }
+
+    #[test]
+    fn capture_error_is_returned_and_capture_returns_to_idle() {
+        let (tx, result) = mpsc::channel();
+        tx.send(Err(OcrError::Backend("popup failed".into())))
+            .unwrap();
+        let mut capture = Capture::Waiting {
+            result,
+            _cancel: mpsc::channel().0,
+        };
+        let ctx = Context::default();
+        let mut polled = Ok(None);
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            polled = capture.poll(&ctx);
+        });
+        output.textures_delta.clear();
+        assert!(matches!(polled, Err(OcrError::Backend(message)) if message == "popup failed"));
+        assert!(matches!(capture, Capture::Idle));
+    }
+
+    #[test]
+    fn waiting_capture_stays_waiting_until_the_popup_finishes() {
+        let (_tx, result) = mpsc::channel::<Result<Option<ImageInput>, OcrError>>();
+        let mut capture = Capture::Waiting {
+            result,
+            _cancel: mpsc::channel().0,
+        };
+        let ctx = Context::default();
+        let mut polled = Err(OcrError::Backend(String::new()));
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            polled = capture.poll(&ctx);
+        });
+        output.textures_delta.clear();
+        assert!(matches!(polled, Ok(None)));
+        assert!(matches!(capture, Capture::Waiting { .. }));
     }
 }
