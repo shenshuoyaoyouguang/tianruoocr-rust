@@ -63,30 +63,70 @@ pub fn select_screen_region(
 }
 
 #[cfg(any(windows, test))]
-impl CapturedDesktop {
+fn ensure_escape_available(registered: bool, foreground: bool) -> Result<(), OcrError> {
+    if registered || foreground {
+        Ok(())
+    } else {
+        Err(OcrError::Backend(
+            "无法注册 Esc 热键或激活截图窗口，请重试".into(),
+        ))
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct ScreenBounds {
+    origin: Point,
+    width: i32,
+    height: i32,
+}
+
+#[cfg(any(windows, test))]
+impl ScreenBounds {
     // Mouse messages carry physical screen coordinates, including negative origins.
     fn local_point(&self, screen: Point) -> Point {
         Point {
-            x: screen
-                .x
-                .saturating_sub(self.origin.x)
-                .clamp(0, self.image.width() as i32),
-            y: screen
-                .y
-                .saturating_sub(self.origin.y)
-                .clamp(0, self.image.height() as i32),
+            x: screen.x.saturating_sub(self.origin.x).clamp(0, self.width),
+            y: screen.y.saturating_sub(self.origin.y).clamp(0, self.height),
         }
     }
 
-    fn crop_drag(&self, a: Point, b: Point) -> Result<Option<ImageInput>, OcrError> {
-        if a.x == b.x || a.y == b.y {
+    fn buffer_size(self) -> Result<usize, OcrError> {
+        if self.width <= 0 || self.height <= 0 {
+            return Err(OcrError::InvalidImage("invalid virtual screen dimensions"));
+        }
+        (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|size| size.checked_mul(4))
+            .filter(|&size| size <= isize::MAX as usize)
+            .ok_or(OcrError::InvalidImage("screen buffer size overflow"))
+    }
+
+    // Both endpoints are local, clamped physical coordinates.
+    fn read_drag(self, pixels: &[u8], a: Point, b: Point) -> Result<Option<ImageInput>, OcrError> {
+        let width = a.x.abs_diff(b.x);
+        let height = a.y.abs_diff(b.y);
+        if width == 0 || height == 0 {
             return Ok(None);
         }
-        let origin = Point {
-            x: self.origin.x + a.x.min(b.x),
-            y: self.origin.y + a.y.min(b.y),
-        };
-        crop_region(self, origin, a.x.abs_diff(b.x), a.y.abs_diff(b.y)).map(Some)
+        let stride = width as usize * 4;
+        let mut bytes = reserve_screen_buffer(stride * height as usize)?;
+        for y in a.y.min(b.y)..a.y.max(b.y) {
+            let start = (y as usize * self.width as usize + a.x.min(b.x) as usize) * 4;
+            bytes.extend_from_slice(&pixels[start..start + stride]);
+        }
+        // BI_RGB leaves the high byte unused. Screen pixels are opaque.
+        for pixel in bytes.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        ImageInput::new(
+            width,
+            height,
+            stride,
+            tianruo_core::PixelFormat::Bgra8,
+            bytes,
+        )
+        .map(Some)
     }
 }
 
@@ -136,6 +176,14 @@ mod tests {
     use super::*;
     use tianruo_core::PixelFormat;
 
+    #[test]
+    fn selection_requires_an_escape_delivery_path() {
+        assert!(ensure_escape_available(true, true).is_ok());
+        assert!(ensure_escape_available(true, false).is_ok());
+        assert!(ensure_escape_available(false, true).is_ok());
+        assert!(ensure_escape_available(false, false).is_err());
+    }
+
     fn desktop() -> CapturedDesktop {
         CapturedDesktop {
             origin: Point { x: -2, y: -1 },
@@ -145,18 +193,44 @@ mod tests {
 
     #[test]
     fn reverse_drag_uses_physical_pixels_across_negative_origin() {
-        let desktop = desktop();
+        let desktop = ScreenBounds {
+            origin: Point { x: -2, y: -1 },
+            width: 3,
+            height: 2,
+        };
+        let pixels: Vec<u8> = (0..desktop.buffer_size().unwrap() as u8).collect();
         let a = desktop.local_point(Point { x: 1, y: 1 });
-        let b = desktop.local_point(Point { x: -1, y: 0 });
+        let b = desktop.local_point(Point { x: -1, y: -1 });
         assert_eq!(a, Point { x: 3, y: 2 });
-        assert_eq!(b, Point { x: 1, y: 1 });
-        let crop = desktop.crop_drag(a, b).unwrap().unwrap();
-        assert_eq!(crop.bytes(), &desktop.image.bytes()[20..28]);
-        assert!(desktop.crop_drag(a, a).unwrap().is_none());
+        assert_eq!(b, Point { x: 1, y: 0 });
+        let crop = desktop.read_drag(&pixels, a, b).unwrap().unwrap();
+        assert_eq!(
+            crop.bytes(),
+            &[
+                4, 5, 6, 255, 8, 9, 10, 255, 16, 17, 18, 255, 20, 21, 22, 255
+            ]
+        );
+        assert_eq!(crop.stride(), 8);
+        assert!(desktop.read_drag(&pixels, a, a).unwrap().is_none());
         assert_eq!(
             desktop.local_point(Point { x: -20, y: 10 }),
             Point { x: 0, y: 2 }
         );
+    }
+
+    #[test]
+    fn dib_size_must_fit_a_slice() {
+        for (width, height) in [(0, 1), (1, -1), (i32::MAX, i32::MAX)] {
+            assert!(
+                ScreenBounds {
+                    origin: Point::default(),
+                    width,
+                    height
+                }
+                .buffer_size()
+                .is_err()
+            );
+        }
     }
 
     #[test]

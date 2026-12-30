@@ -9,16 +9,13 @@
 3. `benchmarks/ppocrv6-linux-smoke.md`。它记录本机测试配置和实际测量结果。
 4. `crates/core/src/lib.rs`、`crates/core/src/worker.rs`、`crates/paddle-ocr/src/lib.rs`、`apps/desktop/src/main.rs`。这些是跨模块边界和主业务路径。
 
-不要假设上下文中还有此前对话记忆。当前唯一工作目标是在 Windows 10/11 上重写本地 OCR 桌面核心，CPU 首发，GPU 后续。项目代码位于新建的 `rust/`，旧 C# 项目仍保留在仓库根目录。
+不要假设上下文中还有此前对话记忆。当前唯一工作目标是在 Windows 10/11 上重写本地 OCR 桌面核心，CPU 首发，GPU 后续。本仓库就是独立 Rust 项目，旧 C# 项目保留在原仓库。
 
-此前的 `.omx/` 计划文件属于本地工具状态，不作为本次提交的交接依赖。此文件和 `rust/README.md` 是下一个 AI 的持久上下文入口。
+此前的 `.omx/` 计划文件属于本地工具状态，不作为本次提交的交接依赖。此文件和 `README.md` 是下一个 AI 的持久上下文入口。
 
 ## 当前状态
 
-- 当前分支为 `master`。开始此次工作前 HEAD 为 `1aa4d93 修复 OCR 截图残影问题（一行文字显示多行）`。
 - Rust 重写已加入本地 OCR 编辑流程、拖入 PNG/JPEG、Windows 虚拟桌面截图框选、剪贴板、Ctrl+Shift+F4、托盘显示/隐藏/退出和关闭到托盘。
-- 旧项目文件没有修改。`OcrLib/`、`OcrLiteLib/`、`tianruoocr-master/`、根 `README.md` 仍保持原样。
-- 没有提交前，Git 状态只应显示 `?? rust/`。如果还有其他变更，先检查是否是用户工作，严禁顺手丢弃。
 - 模型权重没有放进仓库。此前使用官方 PaddleOCR 下载到用户目录 `~/.paddlex/official_models` 的模型做测试。
 - 用户已在 Windows 实机验收，除截图区域选择交互外其余项目通过。选区现已改为桌面物理像素上的鼠标拖框并直接返回框内图像，本轮修改仍需 Windows 实机复测，尤其是混合 DPI 多屏。
 
@@ -39,20 +36,19 @@
 ## 文件地图
 
 ```text
-rust/
-  Cargo.toml                    workspace
-  Cargo.lock                   所有 Rust 依赖锁定
-  README.md                    构建运行概览
-  HANDOFF.md                   本交接文档
-  apps/desktop/                eframe 桌面 UI、文件拖放、截图选择、托盘和热键
-  crates/core/                 图像校验、OCR 类型、参数校验、latest-only worker
-  crates/evaluator/            CER、WER、p50/p95/max
-  crates/onnx/                 ort CPU ONNX session wrapper 和 probe 示例
-  crates/paddle-ocr/           PP-OCRv6 preprocessing、DB 检测后处理、crop、CTC decoder
-  crates/windows-platform/     GDI 虚拟桌面捕获、DPI helper、屏幕区域裁剪
-  models/README.md             外置模型目录约定和许可说明
-  benchmarks/                  基准结果和重现说明
-  tools/benchmark_paddleocr.py PaddleOCR 3.8 官方 ONNX pipeline 基准工具
+Cargo.toml                    workspace
+Cargo.lock                    所有 Rust 依赖锁定
+README.md                     构建运行概览
+HANDOFF.md                    本交接文档
+apps/desktop/                 eframe 桌面 UI、文件拖放、截图选择、托盘和热键
+crates/core/                  图像校验、OCR 类型、参数校验、latest-only worker
+crates/evaluator/             CER、WER、p50/p95/max
+crates/onnx/                  ort CPU ONNX session wrapper 和 probe 示例
+crates/paddle-ocr/            PP-OCRv6 preprocessing、DB 检测后处理、crop、CTC decoder
+crates/windows-platform/      GDI 虚拟桌面捕获、DPI helper、屏幕区域裁剪
+models/README.md              外置模型目录约定和许可说明
+benchmarks/                   基准结果和重现说明
+tools/benchmark_paddleocr.py  PaddleOCR 3.8 官方 ONNX pipeline 基准工具
 ```
 
 ### 重要接口
@@ -76,23 +72,22 @@ PP-OCRv6_small_rec_onnx/inference.onnx
 PP-OCRv6_small_rec_onnx/inference.yml
 ```
 
-tiny 或 medium 使用同样结构并替换文件夹里的 size 名称。不要把权重提交到 Git。模型 README metadata 显示 Apache-2.0。发布模型时需要附模型相关许可和署名。还没有做正式模型 checksum/发布包。
+tiny 或 medium 使用同样结构并替换文件夹里的 size 名称。不要把权重提交到 Git。模型 README metadata 显示 Apache-2.0。发布模型时需要附模型相关许可和署名。[模型清单](models/manifest.toml)已固定各模型的 revision 和 SHA-256，校验和打包步骤见[模型说明](models/README.md)。
 
 在有官方 PaddleOCR 安装和已下载模型的开发机运行。
 
 ```bash
-cd rust
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" \
 TIANRUO_OCR_MODEL=small \
 cargo run --release -p tianruo-desktop
 ```
 
-`TIANRUO_OCR_MODEL` 支持 `tiny`、`small`、`medium`，默认 `small`。`TIANRUO_PADDLE_MODELS` 未设置时程序寻找 exe 旁的 `models/`。
+`TIANRUO_OCR_MODEL` 支持 `tiny`、`small`、`medium`，默认 `small`。环境变量优先于已保存的模型设置。未指定模型目录时程序寻找 exe 旁的 `models/`。旧版检测参数可预览并应用到当前会话。
 
 外部 PaddleOCR evaluator 环境安装。
 
 ```bash
-python -m pip install -r rust/tools/requirements-paddle-benchmark.txt
+python -m pip install -r tools/requirements-paddle-benchmark.txt
 ```
 
 ## 性能证据与边界
@@ -107,7 +102,7 @@ PP-OCRv6 ONNX pipeline 的 full image 结果大约为 tiny p50 268 ms、small p5
 
 ## 验证命令
 
-下面命令在 `rust/` 工作目录执行。
+下面命令在仓库根目录执行。
 
 ```bash
 cargo fmt --all -- --check
@@ -121,51 +116,59 @@ cargo check --all-targets --workspace --target x86_64-pc-windows-msvc --locked
 
 ```bash
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" \
-TIANRUO_OCR_FIXTURE=/path/to/labeled-crop.png \
+TIANRUO_OCR_FIXTURE="$PWD/apps/desktop/tests/fixtures/ocr_sample.png" \
 cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
 
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" \
-TIANRUO_OCR_FIXTURE=/path/to/test-image.png \
+TIANRUO_OCR_FIXTURE="$PWD"/apps/desktop/tests/fixtures/ocr_sample.png \
 cargo test -p tianruo-desktop recognize_dropped_fixture --locked -- --ignored
 ```
 
-当前已跑过 all sizes known-crop test 和 desktop OCR worker integration。该 known crop 只有两行文字，不能替代代表性评测集。
+官方测试使用仓库中的合成文本 fixture。先在未设置 `TIANRUO_TEXTLINE_ORIENTATION_MODEL` 时运行，再将它设为 PP-LCNet_x1_0_textline_ori 的 `inference.onnx` 路径重跑官方测试，覆盖 180° 倒置文本行。
 
 Rust backend 基准。
 
 ```bash
 cargo run --release -p tianruo-paddle-ocr --features benchmark \
   --example benchmark -- "$HOME/.paddlex/official_models" \
-  images/6752d5502fadfb2c5d7bfc4a15004997713f7aafed5b2b1e8766ec6723a0d4e3.png \
+  apps/desktop/tests/fixtures/ocr_sample.png \
   tiny 1 7
 ```
 
-## 未完成项，按价值优先
+## 待补验证
 
-### P0，任何性能或质量结论前
+### 旧版与新版对比（#48）
 
 1. 找到旧版 PP-OCRv3/v2 权重以及真实用户截屏标注集，固定相同输入比较 old/new CER、WER、漏框、行序、冷启动、p50/p95 和 RSS。没有这两项不能判定质量 non-regression。
-2. 评估 PP-OCRv6 text-line orientation 模型。当前 Rust `PaddleOcr` 实现 detector + crop + CTC decoder，没有迁移旧版 AngleNet/text orientation classifier。旋转 90/180 度文本可能受影响。
+2. 已加入可选 PP-LCNet 文本行方向模型支持。合入前需在官方模型和代表性截图上验证 180° 文本行纠正。旧版 AngleNet 兼容性仍需单独评估。
 3. 复测 Windows 10/11 区域框选改动。确认混合 DPI 多屏时边框与鼠标一致、只识别框内区域、取消/托盘隐藏正常；既有剪贴板、IME、Ctrl+Shift+F4、tray menu、close-to-tray 验收已由用户报告通过。
 
-### P1，发布前
+### 依赖升级（#47）
 
-1. 固定官方模型 commit/revision 和 SHA-256，打包 tiny/small/medium 的选定配对，写发布目录与许可注释。
-2. 明确应用设置持久化。当前 model size 主要由环境变量控制，未做完整设置 UI 或旧 `Data/my.Config` 导入。
-3. 给 Windows 构建加 CI/release artifact。现在只有 Linux tests 和 MSVC target `cargo check`，没有 Windows runtime test。
-4. 为公开结果定义标准化和中文 WER tokenization。当前 evaluator CER 是 Unicode scalar codepoints including whitespace，WER 是 Unicode whitespace split。
+截至 2026-12-31，[ort](https://crates.io/crates/ort) 最新版本为工作区锁定的 `2.0.0-rc.15`。[ONNX Runtime](https://pypi.org/project/onnxruntime/) 已发布 `1.32.0`，Linux Python 基准使用该版本。Windows Rust 绑定使用 `api-31` 动态加载，[打包脚本](tools/package-runtime.ps1)固定 `1.31.0`。
 
-### P2，之后再决策
+升级绑定或运行库前后，在同机、同模型和同输入下记录实际加载版本，比较 p50、p95 和 RSS。合入前需通过 Linux 工作区测试、Windows MSVC 目标检查和原生 release 构建、官方 tiny/small/medium 回归及启用方向模型的集成测试。更换 Windows DLL 时同步核对来源、版本和 SHA-256。
 
-- GPU backend，先使用 CPU 模型基线/测试套件。
-- 恢复历史记录、设置迁移和其他用户功能。此会话明确将 cloud OCR/translation、table/QR/barcode 放到首期范围外。若用户扩大范围再重评。
+### Windows 混合 DPI 框选（#24）
+
+本轮 Linux 环境未执行下表。Windows 10 和 11 实机各跑一遍，记录构建版本、显示器分辨率、缩放、排列、实际结果和失败截图。用框内外不同的文字定位裁剪边界。
+
+| 显示配置 | 操作 | 通过条件 |
+|---|---|---|
+| 单屏 100% 和 150% | 用截图按钮正向、反向拖框 | 边框跟随指针，截图无主窗口残影，只识别框内文字 |
+| 主屏 100%，副屏 150%，副屏在左或上 | 用默认 Ctrl+Shift+F4 在副屏边缘框选 | 负坐标下无偏移、裁切或缩放错误 |
+| 双屏 125% 和 200% | 双向跨屏拖框，交换主屏后重试 | 边界处无跳动，两屏框内文字完整 |
+| 混合 DPI 双屏 | 分别用 Esc、右键取消，另测框选中从托盘隐藏 | 取消后恢复窗口，托盘隐藏后保持隐藏，均无残留选框或新 OCR，重新显示后可再次截图 |
+
+[CI workflow](.github/workflows/ci.yml) 已配置格式检查、Clippy、workspace tests、release build 和 small-model OCR smoke；[desktop smoke workflow](.github/workflows/desktop-smoke.yml) 覆盖交互式 Windows 桌面。发布前仍需在目标机验证 DLL 加载、模型推理和上述交互。
+
+公开对比结果时需说明文本标准化和中文分词规则。GPU 后端留到 CPU 基线建立后再评估。
 
 ## 操作注意事项
 
 - 不要删除/覆盖旧 C# 项目，它是行为基线和回退来源。
-- 不要把 `target/`、模型权重、临时截图、Python `__pycache__` 加入提交。`rust/.gitignore` 已忽略 Rust target 和该工具缓存。
+- 不要把 `target/`、模型权重、临时截图、Python `__pycache__` 加入提交。`.gitignore` 已忽略 Rust target 和该工具缓存。
 - `OcrWorker` generation 必须单调递增。UI 手工编辑结果后会清除 pending，防止旧 OCR 返回覆盖手工文字。
 - `Capture` 要在 DPI setup 之后用当前 eframe `Frame` 的 HWND。不要改回固定 sleep 的 hide/capture 次序。
 - `cargo test --workspace` 里的 ignored model tests 需要显式 `--ignored` 执行。
-- `ort` 是 `2.0.0-rc.15`，ONNX Runtime 的社区 Rust binding，仍要关注依赖升级和 Windows runtime 打包。
 - 本 handoff 记录代码事实和现有测试，不能将 `cargo check` 描述成实际 GUI 行为已验证。

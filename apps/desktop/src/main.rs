@@ -1,17 +1,22 @@
 mod capture;
+mod copy_text;
+mod editor;
+mod image_load;
+mod legacy_config;
+mod settings;
 #[cfg(any(windows, test))]
 mod shell;
 
 use eframe::egui;
-use image::ImageDecoder;
 use std::{
+    collections::VecDeque,
     env,
     path::{Path, PathBuf},
-    sync::mpsc::TryRecvError,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+    time::Duration,
 };
-use tianruo_core::{
-    Generation, ImageInput, OcrError, OcrOptions, OcrRequest, OcrResult, OcrWorker, PixelFormat,
-};
+use tianruo_core::{Generation, ImageInput, OcrCompletion, OcrOptions, OcrRequest, OcrWorker};
 use tianruo_paddle_ocr::{ModelSize, PaddleOcr};
 
 fn main() -> eframe::Result {
@@ -43,19 +48,46 @@ struct Engine {
     worker: OcrWorker,
 }
 
+fn check_model_files(
+    root: &Path,
+    size: ModelSize,
+    orientation: Option<&Path>,
+) -> Result<(), String> {
+    let detector = root.join(size.directory_name("det"));
+    let recognizer = root.join(size.directory_name("rec"));
+    let required = [
+        detector.join("inference.onnx"),
+        recognizer.join("inference.onnx"),
+        recognizer.join("inference.yml"),
+    ];
+    let missing: Vec<_> = required
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(orientation)
+        .filter(|path| !path.is_file())
+        .map(|path| path.display().to_string())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "请检查模型目录和以下缺失或不可访问的文件：\n{}",
+            missing.join("\n")
+        ))
+    }
+}
+
 impl Engine {
-    fn load() -> Result<Self, Box<dyn std::error::Error>> {
-        let size = match env::var("TIANRUO_OCR_MODEL").as_deref() {
-            Ok("tiny") => ModelSize::Tiny,
-            Ok("small") | Err(env::VarError::NotPresent) => ModelSize::Small,
-            Ok("medium") => ModelSize::Medium,
-            _ => return Err("TIANRUO_OCR_MODEL 只能设置为 tiny、small 或 medium".into()),
-        };
-        let root = match env::var_os("TIANRUO_PADDLE_MODELS") {
-            Some(path) => PathBuf::from(path),
-            None => env::current_exe()?.with_file_name("models"),
-        };
-        let backend = PaddleOcr::load(root, size, 2)?;
+    fn load(settings: &settings::Settings) -> Result<Self, Box<dyn std::error::Error>> {
+        let (size, root) = settings.model()?;
+        let orientation = env::var_os("TIANRUO_TEXTLINE_ORIENTATION_MODEL").map(PathBuf::from);
+        check_model_files(&root, size, orientation.as_deref())?;
+        let backend = PaddleOcr::load_with_orientation(
+            root,
+            size,
+            settings.cpu_threads,
+            orientation.as_deref(),
+        )?;
         Ok(Self {
             size,
             options: backend.options(),
@@ -64,58 +96,61 @@ impl Engine {
     }
 }
 
-fn read_image(path: &Path) -> Result<ImageInput, Box<dyn std::error::Error>> {
-    let file = std::fs::File::open(path)?;
-    if file.metadata()?.len() > 128 * 1024 * 1024 {
-        return Err("图片文件超过 128 MiB".into());
-    }
-    decode_image(std::io::BufReader::new(file))
-}
-
-fn decode_image(
-    reader: impl std::io::BufRead + std::io::Seek,
-) -> Result<ImageInput, Box<dyn std::error::Error>> {
-    let decoder = image::ImageReader::new(reader)
-        .with_guessed_format()?
-        .into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    if width.max(height) > 16_384 || u64::from(width) * u64::from(height) > 36_000_000 {
-        return Err("图片边长超过 16384 像素或总像素超过 3600 万".into());
-    }
-    let rgb = image::DynamicImage::from_decoder(decoder)?.into_rgb8();
-    Ok(ImageInput::new(
-        width,
-        height,
-        width as usize * 3,
-        PixelFormat::Rgb8,
-        rgb.into_raw(),
-    )?)
+#[derive(Default)]
+enum EngineState {
+    Loading(Receiver<Result<Engine, String>>),
+    Ready(Engine),
+    #[default]
+    Failed,
 }
 
 #[derive(Default)]
 struct Desktop {
     #[cfg(windows)]
     shell: shell::Shell,
-    engine: Option<Engine>,
+    engine: EngineState,
+    queued_drop: Option<PathBuf>,
+    loader: Option<image_load::Loader>,
+    decoding: Option<Receiver<Result<ImageInput, String>>>,
     capture: capture::Capture,
     capture_available: bool,
     generation: u64,
     pending: Option<Generation>,
     text: String,
+    history: VecDeque<String>,
+    show_history: bool,
+    search: editor::Search,
+    settings: settings::Settings,
+    show_settings: bool,
+    settings_status: Option<String>,
+    legacy_path: String,
+    legacy_preview: legacy_config::Preview,
+    show_legacy_import: bool,
     error: Option<String>,
 }
 
 impl Desktop {
     fn start(capture_available: bool) -> Self {
-        let app = Self::from_engine(capture_available, Engine::load());
-        #[cfg(windows)]
-        let app = Self {
-            shell: shell::Shell::start(app.can_capture()),
-            ..app
+        let mut app = Self {
+            capture_available,
+            ..Default::default()
         };
+        match settings::Settings::load() {
+            Ok(settings) => app.settings = settings,
+            Err(error) => {
+                app.settings_status = Some(format!("读取设置失败：{error}"));
+                app.show_settings = true;
+            }
+        }
+        #[cfg(windows)]
+        {
+            app.shell = shell::Shell::start();
+        }
+        app.load_engine(Engine::load);
         app
     }
 
+    #[cfg(test)]
     fn from_engine(
         capture_available: bool,
         engine: Result<Engine, Box<dyn std::error::Error>>,
@@ -125,34 +160,136 @@ impl Desktop {
             ..Default::default()
         };
         match engine {
-            Ok(engine) => app.engine = Some(engine),
-            Err(error) => app.error = Some(format!("初始化失败：{error}")),
+            Ok(engine) => app.engine = EngineState::Ready(engine),
+            Err(error) => app.engine_failed(format!("初始化失败：{error}")),
         }
         app
     }
 
+    fn load_engine(
+        &mut self,
+        load: impl FnOnce(&settings::Settings) -> Result<Engine, Box<dyn std::error::Error>>
+        + Send
+        + 'static,
+    ) {
+        if !matches!(self.engine, EngineState::Failed) {
+            return;
+        }
+        let settings = self.settings.clone();
+        let (tx, result) = mpsc::channel();
+        self.error = None;
+        match thread::Builder::new()
+            .name("tianruo-engine".into())
+            .spawn(move || {
+                let _ = tx.send(load(&settings).map_err(|error| error.to_string()));
+            }) {
+            Ok(_) => self.engine = EngineState::Loading(result),
+            Err(error) => self.error = Some(format!("无法启动初始化线程：{error}")),
+        }
+    }
+
+    fn poll_engine(&mut self, ctx: &egui::Context) {
+        let EngineState::Loading(result) = &self.engine else {
+            return;
+        };
+        if self.pending.is_none() {
+            self.queued_drop = None;
+        }
+        match result.try_recv() {
+            Ok(Ok(engine)) => {
+                self.engine = EngineState::Ready(engine);
+                if let Some(path) = self.queued_drop.take() {
+                    self.decode_image(&path);
+                }
+                #[cfg(windows)]
+                if self.can_capture() {
+                    self.shell.enable_hotkey();
+                }
+            }
+            Ok(Err(error)) => self.engine_failed(format!("初始化失败：{error}")),
+            Err(TryRecvError::Disconnected) => self.engine_failed("初始化线程已停止".into()),
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+        }
+    }
+
+    fn engine_failed(&mut self, error: String) {
+        self.engine = EngineState::Failed;
+        self.queued_drop = None;
+        self.pending = None;
+        self.error = Some(error);
+    }
+
     fn can_capture(&self) -> bool {
         self.capture_available
-            && self.engine.is_some()
+            && matches!(self.engine, EngineState::Ready(_))
             && matches!(self.capture, capture::Capture::Idle)
     }
 
     fn start_capture(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        self.pending = None;
+        self.decoding = None;
         match capture::Capture::start(ctx, frame) {
             Ok(capture) => {
                 self.capture = capture;
-                self.pending = None;
                 self.error = None;
             }
             Err(error) => self.error = Some(format!("截图失败：{error}")),
         }
     }
 
+    fn begin_request(&mut self) {
+        self.generation += 1;
+        self.pending = Some(Generation(self.generation));
+        self.error = None;
+    }
+
     fn drop_image(&mut self, path: &Path) {
-        if self.engine.is_none() {
+        if matches!(self.engine, EngineState::Failed) {
             return;
         }
-        match read_image(path) {
+        self.begin_request();
+        if matches!(self.engine, EngineState::Loading(_)) {
+            self.queued_drop = Some(path.to_owned());
+            return;
+        }
+        self.decode_image(path);
+    }
+
+    fn decode_image(&mut self, path: &Path) {
+        if self.loader.is_none() {
+            match image_load::Loader::spawn(image_load::read) {
+                Ok(loader) => self.loader = Some(loader),
+                Err(error) => {
+                    self.pending = None;
+                    self.error = Some(format!("无法启动图片线程：{error}"));
+                    return;
+                }
+            }
+        }
+        self.decoding = Some(self.loader.as_ref().unwrap().submit(path));
+    }
+
+    fn poll_image(&mut self, ctx: &egui::Context) {
+        let Some(decoding) = &self.decoding else {
+            return;
+        };
+        if self.pending.is_none() {
+            self.decoding = None;
+            return;
+        }
+        let result = match decoding.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.loader = None;
+                Err("图片线程已停止".into())
+            }
+        };
+        self.decoding = None;
+        match result {
             Ok(image) => self.submit_image(image),
             Err(error) => {
                 self.pending = None;
@@ -162,45 +299,132 @@ impl Desktop {
     }
 
     fn submit_image(&mut self, image: ImageInput) {
-        let Some(engine) = &self.engine else { return };
-        self.generation += 1;
-        let generation = Generation(self.generation);
+        let (EngineState::Ready(engine), Some(generation)) = (&self.engine, self.pending) else {
+            return;
+        };
         let request = OcrRequest {
             generation,
             image,
             options: engine.options,
         };
         if engine.worker.submit(request).is_err() {
-            self.engine = None;
-            self.pending = None;
-            self.error = Some("识别线程已停止".into());
-            return;
+            self.engine_failed("识别线程已停止".into());
         }
-        self.pending = Some(generation);
-        self.error = None;
     }
 
-    fn receive(&mut self, result: Result<OcrResult, OcrError>) {
-        let Some(pending) = self.pending else { return };
-        match result {
-            Ok(result) if result.generation != pending => return,
-            Ok(result) if result.blocks.is_empty() => self.error = Some("未识别到文字".into()),
-            Ok(result) => {
-                self.text = result.text();
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error.to_string()),
+    fn receive(&mut self, completion: OcrCompletion) -> Option<String> {
+        if self.pending? != completion.generation {
+            return None;
         }
         self.pending = None;
+        let mut text = match completion.result {
+            Ok(result) => result.text(),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return None;
+            }
+        };
+        if self.settings.merge_lines {
+            text = tianruo_core::merge_lines(&text);
+        }
+        if text.trim().is_empty() {
+            self.error = Some("未识别到文字".into());
+            return None;
+        }
+        self.error = None;
+        self.search.reset();
+        self.history.push_back(text.clone());
+        self.trim_history();
+        self.text = text;
+        self.settings.auto_copy.then(|| {
+            let mut copy = self.text.clone();
+            if self.settings.append_newline {
+                copy.push('\n');
+            }
+            copy
+        })
+    }
+
+    fn trim_history(&mut self) {
+        while self.history.len() > self.settings.history_limit {
+            self.history.pop_front();
+        }
+    }
+
+    fn windows(&mut self, ctx: &egui::Context) {
+        egui::Window::new("设置")
+            .open(&mut self.show_settings)
+            .default_width(380.0)
+            .show(ctx, |ui| self.settings.ui(ui, &mut self.settings_status));
+        self.trim_history();
+        egui::Window::new("导入旧版 OCR2 参数")
+            .open(&mut self.show_legacy_import)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("输入旧版 Data/my.Config 的路径。只读取 OCR2 检测参数，不修改源文件。");
+                if ui.text_edit_singleline(&mut self.legacy_path).changed() {
+                    self.legacy_preview.clear();
+                }
+                if ui.button("读取并预览").clicked() {
+                    self.legacy_preview
+                        .request(PathBuf::from(&self.legacy_path));
+                }
+                if self.legacy_preview.poll() {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                if let Some(config) = self.legacy_preview.config {
+                    ui.label(format!("检测边长：{:?}", config.det_limit_side_len));
+                    ui.label(format!("框分数阈值：{:?}", config.det_box_score_threshold));
+                    ui.label(format!("二值化阈值：{:?}", config.det_binary_threshold));
+                    ui.label(format!("扩张比例：{:?}", config.det_unclip_ratio));
+                    if ui.button("应用到当前会话").clicked() {
+                        if let EngineState::Ready(engine) = &mut self.engine {
+                            engine.options = config.apply_to(engine.options);
+                            self.legacy_preview.status = Some("旧版参数已应用到当前会话");
+                            self.legacy_preview.config = None;
+                        } else {
+                            self.legacy_preview.status = Some("OCR 引擎尚未就绪，无法应用参数");
+                        }
+                    }
+                }
+                if let Some(status) = self.legacy_preview.status {
+                    ui.label(status);
+                }
+            });
+        egui::Window::new("识别历史")
+            .open(&mut self.show_history)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                if self.history.is_empty() {
+                    ui.label("本次会话还没有识别记录");
+                    return;
+                }
+                if ui.button("清空历史").clicked() {
+                    self.history.clear();
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for text in self.history.iter().rev() {
+                        ui.separator();
+                        if ui.button("复制").clicked() {
+                            ctx.copy_text(text.clone());
+                        }
+                        ui.label(text);
+                    }
+                });
+            });
     }
 }
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_engine(ctx);
         #[cfg(windows)]
         self.poll_shell(ctx, _frame);
         match self.capture.poll(ctx) {
-            Ok(Some(image)) => self.submit_image(image),
+            Ok(Some(image)) => {
+                self.begin_request();
+                self.submit_image(image);
+            }
             Ok(None) => {}
             Err(error) => self.error = Some(format!("截图失败：{error}")),
         }
@@ -208,16 +432,21 @@ impl eframe::App for Desktop {
             return;
         }
         let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        for file in files {
+        if let Some(file) = files.last() {
             self.drop_image(file.path());
         }
-        let Some(engine) = &self.engine else { return };
+        self.poll_image(ctx);
+        let EngineState::Ready(engine) = &self.engine else {
+            return;
+        };
         match engine.worker.try_recv() {
-            Ok(result) => self.receive(result),
+            Ok(result) => {
+                if let Some(text) = self.receive(result) {
+                    ctx.copy_text(text);
+                }
+            }
             Err(TryRecvError::Disconnected) => {
-                self.engine = None;
-                self.pending = None;
-                self.error = Some("识别线程已停止".into());
+                self.engine_failed("识别线程已停止".into());
             }
             Err(TryRecvError::Empty) if self.pending.is_some() => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -232,11 +461,10 @@ impl eframe::App for Desktop {
                 return;
             }
             ui.horizontal_wrapped(|ui| {
-                let label = if cfg!(windows) {
-                    "截图识别 (Ctrl+Shift+F4)"
-                } else {
-                    "截图识别（仅 Windows）"
-                };
+                #[cfg(windows)]
+                let label = self.shell.capture_label();
+                #[cfg(not(windows))]
+                let label = "截图识别（仅 Windows）";
                 if ui
                     .add_enabled(self.can_capture(), egui::Button::new(label))
                     .clicked()
@@ -249,16 +477,43 @@ impl eframe::App for Desktop {
                 {
                     ui.ctx().copy_text(self.text.clone());
                 }
+                if ui
+                    .add_enabled(!self.text.is_empty(), egui::Button::new("合并复制"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(copy_text::merge_lines(&self.text));
+                }
+                if ui
+                    .add_enabled(!self.text.is_empty(), egui::Button::new("合并断行"))
+                    .clicked()
+                {
+                    self.merge_text();
+                }
+                ui.toggle_value(&mut self.search.open, "查找替换");
+                ui.toggle_value(&mut self.show_history, "历史");
+                ui.toggle_value(&mut self.show_settings, "设置");
+                ui.toggle_value(&mut self.show_legacy_import, "导入旧版参数");
             });
-            if let Some(engine) = &self.engine {
-                let status = if self.pending.is_some() {
+            if let EngineState::Ready(engine) = &self.engine {
+                let status = if self.decoding.is_some() {
+                    "正在读取图片…"
+                } else if self.pending.is_some() {
                     "正在识别…"
                 } else {
                     "拖入 PNG 或 JPEG 图片识别"
                 };
                 ui.label(format!("PP-OCRv6 {:?} · {status}", engine.size));
+            } else if matches!(self.engine, EngineState::Loading(_)) {
+                ui.label("PP-OCRv6 · 正在加载模型…");
+                if let Some(path) = &self.queued_drop {
+                    ui.label(format!("等待识别：{}", path.display()));
+                }
             } else {
                 ui.label("PP-OCRv6 · 模型未加载");
+                if ui.button("重试加载模型").clicked() {
+                    self.load_engine(Engine::load);
+                    ui.ctx().request_repaint();
+                }
             }
             if cfg!(windows) && !self.capture_available {
                 ui.colored_label(
@@ -274,17 +529,8 @@ impl eframe::App for Desktop {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if ui
-                    .add_sized(
-                        ui.available_size(),
-                        egui::TextEdit::multiline(&mut self.text).hint_text("在此粘贴或编辑文字"),
-                    )
-                    .changed()
-                {
-                    self.pending = None;
-                }
-            });
+            self.editor(ui);
+            self.windows(ui.ctx());
         });
     }
 }
@@ -299,11 +545,11 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
     use std::time::{Duration, Instant};
-    use tianruo_core::{OcrBackend, Point, TextBlock};
+    use tianruo_core::{OcrBackend, OcrError, OcrResult, Point, TextBlock};
 
     fn capture_button_label() -> &'static str {
         if cfg!(windows) {
-            "截图识别 (Ctrl+Shift+F4)"
+            "截图识别"
         } else {
             "截图识别（仅 Windows）"
         }
@@ -482,7 +728,7 @@ mod tests {
     #[test]
     fn dropped_png_runs_ocr_updates_editor_and_copies_text() {
         let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(text_result("第一行\n第二行"))),
+            engine: EngineState::Ready(stub_engine(text_result("第一行\n第二行"))),
             ..Default::default()
         });
         harness.run();
@@ -511,14 +757,16 @@ mod tests {
     #[test]
     fn dropped_unsupported_file_shows_read_error_and_keeps_text() {
         let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(text_result("ok"))),
+            engine: EngineState::Ready(stub_engine(text_result("ok"))),
             text: "已有文本".into(),
             ..Default::default()
         });
         harness.run();
         let path = test_file("notes.txt", b"not an image");
         drop_file(&mut harness, &path);
-        harness.step();
+        pump_until(&mut harness, Duration::from_secs(5), |app| {
+            app.error.is_some()
+        });
         let error = harness
             .state()
             .error
@@ -540,7 +788,7 @@ mod tests {
     #[test]
     fn backend_failure_is_shown_and_keeps_existing_text() {
         let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(|_| Err(OcrError::Backend("识别失败".into())))),
+            engine: EngineState::Ready(stub_engine(|_| Err(OcrError::Backend("识别失败".into())))),
             text: "保留".into(),
             ..Default::default()
         });
@@ -559,7 +807,7 @@ mod tests {
     #[test]
     fn empty_ocr_result_reports_no_text() {
         let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(|request| {
+            engine: EngineState::Ready(stub_engine(|request| {
                 Ok(OcrResult {
                     generation: request.generation,
                     blocks: Vec::new(),
@@ -583,7 +831,7 @@ mod tests {
         let (started, wait_started) = std::sync::mpsc::channel();
         let (release, wait_release) = std::sync::mpsc::channel();
         let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(move |request| {
+            engine: EngineState::Ready(stub_engine(move |request| {
                 started.send(()).unwrap();
                 wait_release.recv().unwrap();
                 Ok(result_with_text(request, "迟到的结果"))
@@ -592,8 +840,9 @@ mod tests {
         });
         harness.run();
         drop_file(&mut harness, &test_png());
-        harness.step();
-        wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+        pump_until(&mut harness, Duration::from_secs(5), |_| {
+            wait_started.try_recv().is_ok()
+        });
         assert_eq!(harness.state().pending, Some(Generation(1)));
         harness.get_by_label("PP-OCRv6 Small · 正在识别…");
 
@@ -607,17 +856,15 @@ mod tests {
         assert_eq!(harness.state().pending, None);
 
         release.send(()).unwrap();
-        let result = harness
-            .state()
-            .engine
-            .as_ref()
-            .unwrap()
+        let EngineState::Ready(engine) = &harness.state().engine else {
+            panic!("expected a loaded OCR engine")
+        };
+        let completion = engine
             .worker
             .recv_timeout(Duration::from_secs(5))
-            .expect("late OCR result never arrived")
-            .unwrap();
-        assert_eq!(result.text(), "迟到的结果");
-        harness.state_mut().receive(Ok(result));
+            .expect("late OCR result never arrived");
+        assert_eq!(completion.result.as_ref().unwrap().text(), "迟到的结果");
+        harness.state_mut().receive(completion);
         harness.step();
         assert_eq!(harness.state().text, "手工输入");
         assert_eq!(harness.state().error, None);
@@ -630,7 +877,7 @@ mod tests {
         let backend_gate = Arc::clone(&gate);
         let backend_started = Arc::clone(&started);
         let mut harness = harness_for(Desktop {
-            engine: Some(stub_engine(move |request| {
+            engine: EngineState::Ready(stub_engine(move |request| {
                 if request.generation == Generation(1) {
                     backend_started.store(true, Ordering::SeqCst);
                     let (lock, condvar) = &*backend_gate;
@@ -695,44 +942,359 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_png_before_pixel_conversion() {
-        let image = image::GrayImage::new(16_385, 1);
-        let mut data = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut data, image::ImageFormat::Png).unwrap();
-        data.set_position(0);
-        assert!(
-            decode_image(data)
-                .unwrap_err()
-                .to_string()
-                .contains("16384")
-        );
-    }
-
-    #[test]
     fn stale_results_and_errors_preserve_edits() {
         let mut app = Desktop {
             pending: Some(Generation(2)),
             text: "已编辑".into(),
             ..Default::default()
         };
-        app.receive(Ok(OcrResult {
-            generation: Generation(1),
-            blocks: vec![],
-        }));
+        app.receive(result(1, "过期"));
+        app.receive(failure(1));
         assert_eq!(app.pending, Some(Generation(2)));
-        app.receive(Err(OcrError::Backend("识别失败".into())));
+        assert_eq!(app.error, None);
+        assert_eq!(app.text, "已编辑");
+        app.receive(failure(2));
         assert_eq!(app.text, "已编辑");
         assert_eq!(app.error.as_deref(), Some("识别失败"));
         assert_eq!(app.pending, None);
 
         app.pending = Some(Generation(3));
-        app.receive(Ok(OcrResult {
-            generation: Generation(3),
-            blocks: vec![],
-        }));
+        app.receive(result(3, ""));
         assert_eq!(app.text, "已编辑");
         assert_eq!(app.error.as_deref(), Some("未识别到文字"));
         assert_eq!(app.pending, None);
+    }
+
+    fn failure(generation: u64) -> OcrCompletion {
+        OcrCompletion {
+            generation: Generation(generation),
+            result: Err(OcrError::Backend("识别失败".into())),
+        }
+    }
+
+    fn result(generation: u64, text: &str) -> OcrCompletion {
+        OcrCompletion {
+            generation: Generation(generation),
+            result: Ok(OcrResult {
+                generation: Generation(generation),
+                blocks: vec![tianruo_core::TextBlock {
+                    text: text.into(),
+                    points: Default::default(),
+                    confidence: 1.0,
+                }],
+            }),
+        }
+    }
+
+    #[test]
+    fn history_keeps_twenty_successful_snapshots_and_ignores_invalid_results() {
+        let mut app = Desktop::default();
+        for id in 1..=21 {
+            app.pending = Some(Generation(id));
+            assert_eq!(app.receive(result(id, &id.to_string())), None);
+        }
+        app.text = "正在编辑".into();
+        app.settings.auto_copy = true;
+        app.pending = Some(Generation(22));
+        assert_eq!(app.receive(result(21, "过期")), None);
+        assert_eq!(app.receive(result(22, "  \n ")), None);
+        assert_eq!(app.receive(result(22, "迟到")), None);
+        app.pending = Some(Generation(23));
+        assert_eq!(app.receive(failure(23)), None);
+        assert_eq!(app.text, "正在编辑");
+        assert_eq!(app.history.len(), 20);
+        assert_eq!(app.history.front().unwrap(), "2");
+        assert_eq!(app.history.back().unwrap(), "21");
+    }
+
+    #[test]
+    fn lowering_history_limit_keeps_newest_entries_before_next_result() {
+        let mut app = Desktop {
+            history: ["一", "二", "三", "四"].map(String::from).into(),
+            show_settings: true,
+            ..Default::default()
+        };
+        app.settings.history_limit = 2;
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| app.windows(&ctx))
+            .textures_delta
+            .clear();
+        assert_eq!(app.history, ["三", "四"]);
+    }
+
+    #[test]
+    fn settings_and_legacy_windows_show_only_their_own_status() {
+        let mut app = Desktop {
+            settings_status: Some("已保存设置".into()),
+            ..Default::default()
+        };
+        app.legacy_preview.status = Some("正在读取旧版配置…");
+        for settings_open in [true, false] {
+            app.show_settings = settings_open;
+            app.show_legacy_import = !settings_open;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            // egui sizes each new window in an invisible first frame.
+            ctx.run_ui(Default::default(), |_| app.windows(&ctx))
+                .textures_delta
+                .clear();
+            let mut output = ctx.run_ui(Default::default(), |_| app.windows(&ctx));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let displayed = |status| {
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.value() == Some(status))
+            };
+            assert_eq!(displayed("已保存设置"), settings_open);
+            assert_eq!(displayed("正在读取旧版配置…"), !settings_open);
+        }
+    }
+
+    #[test]
+    fn auto_copy_is_opt_in_once_per_result_and_does_not_modify_the_editor() {
+        for auto_copy in [false, true] {
+            for append_newline in [false, true] {
+                let mut app = Desktop {
+                    pending: Some(Generation(1)),
+                    ..Default::default()
+                };
+                app.settings.auto_copy = auto_copy;
+                app.settings.append_newline = append_newline;
+                let expected = if append_newline { "文字\n" } else { "文字" };
+                assert_eq!(
+                    app.receive(result(1, "文字")).as_deref(),
+                    auto_copy.then_some(expected)
+                );
+                assert_eq!(app.receive(result(1, "文字")), None);
+                assert_eq!(app.text, "文字");
+                assert_eq!(app.history.len(), 1);
+                assert_eq!(app.history[0], "文字");
+            }
+        }
+    }
+
+    fn fake_engine() -> Engine {
+        stub_engine(|request| {
+            Ok(result_with_text(
+                request,
+                &request.image.bytes()[0].to_string(),
+            ))
+        })
+    }
+
+    fn wait_until(mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !ready() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background job timed out"
+            );
+            thread::yield_now();
+        }
+    }
+
+    fn await_engine(app: &mut Desktop) {
+        let ctx = egui::Context::default();
+        wait_until(|| {
+            app.poll_engine(&ctx);
+            !matches!(app.engine, EngineState::Loading(_))
+        });
+    }
+
+    fn await_decode(app: &mut Desktop) {
+        let ctx = egui::Context::default();
+        wait_until(|| {
+            app.poll_image(&ctx);
+            app.decoding.is_none()
+        });
+    }
+
+    fn await_ocr(app: &mut Desktop) {
+        let EngineState::Ready(engine) = &app.engine else {
+            panic!("{:?}", app.error)
+        };
+        let result = engine.worker.recv_timeout(Duration::from_secs(30)).unwrap();
+        app.receive(result);
+    }
+
+    #[test]
+    fn blocked_load_allows_edit_and_repaint_then_retries_with_new_settings() {
+        let (release, blocked) = mpsc::channel();
+        let mut app = Desktop::default();
+        app.load_engine(move |_| {
+            blocked.recv().unwrap();
+            Err("missing model".into())
+        });
+        app.load_engine(|_| Ok(fake_engine()));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.poll_engine(&ctx);
+            app.text = "天\n若".into();
+            app.merge_text();
+            app.editor(ui);
+        });
+        output.textures_delta.clear();
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                <= Duration::from_millis(50)
+        );
+        assert!(matches!(app.engine, EngineState::Loading(_)));
+        assert!(!app.can_capture());
+        release.send(()).unwrap();
+        await_engine(&mut app);
+        assert!(matches!(app.engine, EngineState::Failed));
+        assert!(app.error.as_ref().unwrap().contains("missing model"));
+        app.settings.cpu_threads = 3;
+        app.load_engine(|settings| {
+            assert_eq!(settings.cpu_threads, 3);
+            Ok(fake_engine())
+        });
+        await_engine(&mut app);
+        assert!(matches!(app.engine, EngineState::Ready(_)));
+        assert_eq!(app.error, None);
+        assert_eq!(app.text, "天若");
+        assert!(!app.can_capture());
+        app.capture_available = true;
+        assert!(app.can_capture());
+        app.begin_request();
+        app.submit_image(ImageInput::from_rgb8(1, 1, vec![7; 3]).unwrap());
+        await_ocr(&mut app);
+        assert_eq!(app.text, "7");
+    }
+
+    #[test]
+    fn loading_keeps_only_the_latest_drop_until_ready() {
+        let (tx, rx) = mpsc::channel();
+        let loader = image_load::Loader::spawn(|path| {
+            assert_eq!(path, Path::new("B"));
+            Ok(ImageInput::from_rgb8(1, 1, vec![9; 3]).unwrap())
+        })
+        .unwrap();
+        let mut app = Desktop {
+            engine: EngineState::Loading(rx),
+            loader: Some(loader),
+            ..Default::default()
+        };
+        app.drop_image(Path::new("A"));
+        app.drop_image(Path::new("B"));
+        assert!(app.decoding.is_none());
+        tx.send(Ok(fake_engine())).unwrap();
+        await_engine(&mut app);
+        assert!(app.queued_drop.is_none());
+        assert_eq!(app.pending, Some(Generation(2)));
+        await_decode(&mut app);
+        await_ocr(&mut app);
+        assert_eq!(app.text, "9");
+    }
+
+    #[test]
+    fn editing_or_load_failure_cancels_a_queued_drop() {
+        for edit in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let mut app = Desktop {
+                engine: EngineState::Loading(rx),
+                text: "已编辑".into(),
+                ..Default::default()
+            };
+            app.drop_image(Path::new("A"));
+            if edit {
+                app.merge_text();
+                tx.send(Ok(fake_engine())).unwrap();
+            } else {
+                tx.send(Err("missing model".into())).unwrap();
+            }
+            await_engine(&mut app);
+            assert!(app.queued_drop.is_none());
+            assert!(app.decoding.is_none());
+            assert!(app.pending.is_none());
+            assert_eq!(app.text, "已编辑");
+            assert_eq!(app.error.is_none(), edit);
+        }
+    }
+
+    #[test]
+    fn model_preflight_reports_resolved_files_and_optional_orientation() {
+        let root = env::temp_dir().join(format!("tianruo-preflight-{}", std::process::id()));
+        let size = ModelSize::Tiny;
+        let det = root.join(size.directory_name("det"));
+        let rec = root.join(size.directory_name("rec"));
+        let orientation = root.join("orientation.onnx");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&det).unwrap();
+        std::fs::create_dir(&rec).unwrap();
+        let message = check_model_files(&root, size, None).unwrap_err();
+        for file in [
+            det.join("inference.onnx"),
+            rec.join("inference.onnx"),
+            rec.join("inference.yml"),
+        ] {
+            assert!(message.contains(&file.display().to_string()));
+            std::fs::File::create(file).unwrap();
+        }
+        check_model_files(&root, size, None).unwrap();
+        let message = check_model_files(&root, size, Some(&orientation)).unwrap_err();
+        assert!(message.contains(&orientation.display().to_string()));
+        std::fs::File::create(&orientation).unwrap();
+        check_model_files(&root, size, Some(&orientation)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blocked_decode_replaces_queued_drop_and_only_submits_latest() {
+        let (release, blocked) = mpsc::channel();
+        let (started, paths) = mpsc::channel();
+        let loader = image_load::Loader::spawn(move |path| {
+            started.send(path.to_owned()).unwrap();
+            if path == Path::new("A") {
+                blocked.recv().unwrap();
+            }
+            let value = if path == Path::new("C") { 3 } else { 1 };
+            Ok(ImageInput::from_rgb8(1, 1, vec![value; 3]).unwrap())
+        })
+        .unwrap();
+        let mut app = Desktop {
+            engine: EngineState::Ready(fake_engine()),
+            loader: Some(loader),
+            ..Default::default()
+        };
+        app.drop_image(Path::new("A"));
+        assert_eq!(
+            paths.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Path::new("A")
+        );
+        app.drop_image(Path::new("B"));
+        app.drop_image(Path::new("C"));
+        assert_eq!(app.pending, Some(Generation(3)));
+        release.send(()).unwrap();
+        await_decode(&mut app);
+        assert_eq!(paths.try_iter().collect::<Vec<_>>(), [Path::new("C")]);
+        await_ocr(&mut app);
+        assert_eq!(app.text, "3");
+        assert_eq!(app.error, None);
+    }
+
+    #[test]
+    fn editing_discards_late_decode_success_and_failure() {
+        let mut app = Desktop {
+            engine: EngineState::Ready(fake_engine()),
+            ..Default::default()
+        };
+        for result in [
+            Ok(ImageInput::from_rgb8(1, 1, vec![1; 3]).unwrap()),
+            Err("corrupt".into()),
+        ] {
+            let (reply, decoding) = mpsc::channel();
+            app.begin_request();
+            app.decoding = Some(decoding);
+            app.text = "已编辑".into();
+            app.merge_text();
+            reply.send(result).unwrap();
+            await_decode(&mut app);
+            assert_eq!(app.pending, None);
+            assert_eq!(app.error, None);
+            assert_eq!(app.text, "已编辑");
+        }
     }
 
     #[test]
@@ -741,24 +1303,25 @@ mod tests {
         let path = env::var_os("TIANRUO_OCR_FIXTURE")
             .expect("set TIANRUO_OCR_FIXTURE to a PNG or JPEG image");
         let mut app = Desktop::start(cfg!(windows));
-        assert!(app.engine.is_some(), "{:?}", app.error);
+        await_engine(&mut app);
+        assert!(
+            matches!(app.engine, EngineState::Ready(_)),
+            "{:?}",
+            app.error
+        );
         let path = Path::new(&path);
         app.drop_image(path);
         app.drop_image(path);
         assert_eq!(app.pending, Some(Generation(2)));
-        let result = app
-            .engine
-            .as_ref()
-            .unwrap()
-            .worker
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .unwrap();
-        app.receive(result);
+        await_decode(&mut app);
+        assert_eq!(app.error, None);
+        await_ocr(&mut app);
         assert_eq!(app.error, None);
         assert_eq!(app.pending, None);
         assert!(!app.text.is_empty());
         let previous = app.text.clone();
         app.drop_image(&path.join("missing.png"));
+        await_decode(&mut app);
         assert!(app.error.is_some());
         assert_eq!(app.text, previous);
     }
@@ -768,16 +1331,16 @@ mod tests {
     fn committed_fixture_matches_expected_text() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr_sample.png");
         let mut app = Desktop::start(false);
-        assert!(app.engine.is_some(), "{:?}", app.error);
+        await_engine(&mut app);
+        assert!(
+            matches!(app.engine, EngineState::Ready(_)),
+            "{:?}",
+            app.error
+        );
         app.drop_image(&fixture);
-        let result = app
-            .engine
-            .as_ref()
-            .unwrap()
-            .worker
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .unwrap();
-        app.receive(result);
+        await_decode(&mut app);
+        assert_eq!(app.error, None);
+        await_ocr(&mut app);
         assert_eq!(app.error, None);
         assert_eq!(app.text, "天若 OCR 测试样例 2026\n第二行：实机验收 ABC 123");
     }

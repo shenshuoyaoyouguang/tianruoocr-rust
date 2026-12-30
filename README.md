@@ -29,7 +29,17 @@ The desktop app accepts PNG/JPEG files by drag-and-drop, provides Windows screen
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small cargo run --release -p tianruo-desktop
 ```
 
-Run the opt-in official-model comparison using `TIANRUO_PADDLE_MODELS` and `TIANRUO_OCR_FIXTURE` before `cargo test -p tianruo-paddle-ocr --test official`. Local CPU smoke data and limits are in `benchmarks/ppocrv6-linux-smoke.md`.
+## Official-model regression
+
+Run the opt-in official-model test with the model files and fixture configured. Regular workspace tests skip it.
+
+```bash
+TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" \
+TIANRUO_OCR_FIXTURE="$PWD/apps/desktop/tests/fixtures/ocr_sample.png" \
+  cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
+```
+
+When `TIANRUO_TEXTLINE_ORIENTATION_MODEL` is set, the test also checks 180° text-line correction. Local CPU smoke data and limits are in [the benchmark notes](benchmarks/ppocrv6-linux-smoke.md).
 
 ## Testing and CI
 
