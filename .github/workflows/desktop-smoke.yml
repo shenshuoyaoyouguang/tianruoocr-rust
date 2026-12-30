@@ -1,0 +1,114 @@
+name: Desktop acceptance (self-hosted Windows)
+
+# Runs the full suite on ONE persistent Windows machine with an interactive,
+# unlocked desktop session - the only place where tray, global hotkey,
+# clipboard and real screen capture can be exercised end to end.
+#
+# Runner requirements:
+#   - GitHub self-hosted runner with labels: self-hosted, windows, x64, tianruo-desktop
+#   - Started interactively (not as a Windows service) on an unlocked desktop
+#   - Single monitor at 100% display scaling; on other layouts the
+#     selection-drag step is reported as SKIP and multi-monitor/mixed DPI
+#     stays a manual check
+#   - Network access to the PaddleX BOS storage (or models already present in
+#     %USERPROFILE%\.paddlex\official_models, in which case the download is skipped)
+#
+# Not covered here and still manual: tray menu interaction, IME behaviour,
+# multi-monitor mixed-DPI capture.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Sunday 18:00 UTC = Monday 02:00 Beijing time.
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-acceptance
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  full:
+    name: full verification on one self-hosted desktop
+    runs-on: [self-hosted, windows, x64, tianruo-desktop]
+    timeout-minutes: 90
+    steps:
+      - name: Mask local paths in job logs
+        shell: powershell
+        run: |
+          Write-Output "::add-mask::$env:USERPROFILE"
+          Write-Output "::add-mask::$env:GITHUB_WORKSPACE"
+          Write-Output "::add-mask::$env:RUNNER_TEMP"
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        shell: powershell
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy (-D warnings)
+        shell: powershell
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test --workspace --locked (headless)
+        shell: powershell
+        run: cargo test --workspace --locked
+
+      - name: cargo build --workspace --release --locked
+        shell: powershell
+        run: cargo build --workspace --release --locked
+
+      - name: Ensure official PP-OCRv6 small models
+        shell: powershell
+        run: |
+          $models = Join-Path $env:USERPROFILE ".paddlex\official_models"
+          $fixture = Join-Path $env:GITHUB_WORKSPACE "apps\desktop\tests\fixtures\ocr_sample.png"
+          Write-Output "::add-mask::$models"
+          Write-Output "::add-mask::$fixture"
+          & (Join-Path $env:GITHUB_WORKSPACE "tools\ci\fetch-paddlex-models.ps1") -Destination $models
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "TIANRUO_PADDLE_MODELS=$models`nTIANRUO_OCR_MODEL=small`nTIANRUO_OCR_FIXTURE=$fixture`n")
+
+      - name: Real-model tests (opt-in ignored tests)
+        shell: powershell
+        run: cargo test -p tianruo-desktop --locked -- --ignored
+
+      - name: Benchmark smoke
+        shell: powershell
+        run: |
+          [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+          $out = & cargo run -p tianruo-paddle-ocr --locked --features benchmark --example benchmark -- "$env:TIANRUO_PADDLE_MODELS" "$env:TIANRUO_OCR_FIXTURE" small 1 5 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { exit $code }
+          foreach ($needle in @("model=Small", "天若 OCR 测试样例 2026", "第二行：实机验收 ABC 123")) {
+            if ($out -notmatch [regex]::Escape($needle)) { Write-Error "benchmark output is missing expected text"; exit 1 }
+          }
+
+      - name: Desktop smoke (real window, drag-drop, hotkey, tray, clipboard, selection)
+        shell: powershell
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "tianruo-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\smoke\desktop-smoke.ps1" -Exe "target\release\tianruo-desktop.exe" -ModelsDir $env:TIANRUO_PADDLE_MODELS -Fixture $env:TIANRUO_OCR_FIXTURE -OutDir $out
+          exit $LASTEXITCODE
+
+      - name: Upload desktop smoke summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-smoke-summary
+          path: ${{ runner.temp }}/tianruo-smoke-${{ github.run_id }}-${{ github.run_attempt }}/summary.txt
+          if-no-files-found: warn
+          retention-days: 14
