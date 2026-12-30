@@ -83,6 +83,20 @@ jobs:
             "TIANRUO_OCR_FIXTURE=$env:GITHUB_WORKSPACE\apps\desktop\tests\fixtures\ocr_sample.png"
           ) | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
 
+      - name: Set ONNX Runtime 1.31 for model tests
+        shell: pwsh
+        run: |
+          $name = 'onnxruntime-win-x64-1.31.0'
+          $archive = "$env:RUNNER_TEMP/$name.zip"
+          Invoke-WebRequest "https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/$name.zip" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195') {
+            throw 'Unexpected ONNX Runtime 1.31 archive SHA-256'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $runtime = "$env:RUNNER_TEMP/$name/lib"
+          "ORT_DYLIB_PATH=$runtime/onnxruntime.dll" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+          $runtime | Out-File -Append -FilePath $env:GITHUB_PATH -Encoding utf8
+
       - name: Real-model tests (opt-in ignored tests of tianruo-desktop)
         run: cargo test -p tianruo-desktop --locked -- --ignored
 

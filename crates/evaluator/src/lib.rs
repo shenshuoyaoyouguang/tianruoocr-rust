@@ -67,7 +67,7 @@ pub struct EditCounts {
 
 impl EditCounts {
     pub fn rate(&self) -> Option<f64> {
-        (self.reference_units != 0).then(|| self.errors as f64 / self.reference_units as f64)
+        (self.reference_units != 0).then_some(self.errors as f64 / self.reference_units as f64)
     }
 
     fn add(&mut self, counts: Self) {
