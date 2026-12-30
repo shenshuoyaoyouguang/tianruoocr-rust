@@ -1,0 +1,4 @@
+paddleocr==3.8.0
+paddlepaddle==3.3.1
+onnxruntime>=1.20
+psutil>=5.9

@@ -1,0 +1,26 @@
+[package]
+name = "tianruo-paddle-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false }
+imageproc = { version = "=0.27.0", default-features = false }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_yaml_ng = "=0.10.0"
+tianruo-core = { path = "../core" }
+tianruo-onnx = { path = "../onnx" }
+
+[dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+tianruo-evaluator = { package = "evaluator", path = "../evaluator" }
+
+[[example]]
+name = "benchmark"
+path = "examples/benchmark.rs"
+required-features = ["benchmark"]
+
+[features]
+benchmark = []

@@ -1,0 +1,10 @@
+[package]
+name = "tianruo-onnx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ort = "=2.0.0-rc.15"
+tianruo-core = { path = "../core" }

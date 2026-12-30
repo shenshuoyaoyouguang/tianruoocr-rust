@@ -1,0 +1,15 @@
+[package]
+name = "tianruo-windows-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tianruo-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", default-features = false, features = [
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }

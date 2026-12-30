@@ -1,0 +1,15 @@
+[workspace]
+members = [
+    "crates/core",
+    "crates/evaluator",
+    "crates/onnx",
+    "crates/paddle-ocr",
+    "crates/windows-platform",
+    "apps/desktop",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
