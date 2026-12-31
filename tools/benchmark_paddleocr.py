@@ -3,22 +3,40 @@
 
 import argparse
 import importlib.metadata
-import math
 import json
+import math
 import platform
-import statistics
 import time
 from pathlib import Path
-
-import onnxruntime
-import psutil
-from paddleocr import PaddleOCR
 
 
 def percentile(values, fraction):
     ordered = sorted(values)
     rank = max(1, math.ceil(len(ordered) * fraction))
     return ordered[rank - 1]
+
+
+def latency_stats(latencies):
+    return {
+        "samples": latencies,
+        "p50": percentile(latencies, 0.5),
+        "p95": percentile(latencies, 0.95),
+        "max": max(latencies),
+    }
+
+
+def read_image(path):
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as source:
+        image = ImageOps.exif_transpose(source)
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        # PaddleOCR expects a contiguous BGR array.
+        return np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
 
 
 def cpu_name():
@@ -45,11 +63,17 @@ def main():
         if not path.is_file():
             parser.error(f"image does not exist: {path}")
 
+    import onnxruntime
+    import psutil
+    from paddleocr import PaddleOCR
+
     started = time.perf_counter()
     ocr = PaddleOCR(
         text_detection_model_name=f"PP-OCRv6_{args.size}_det",
         text_recognition_model_name=f"PP-OCRv6_{args.size}_rec",
         engine="onnxruntime",
+        device="cpu",
+        engine_config={"intra_op_num_threads": 2},
         use_doc_orientation_classify=False,
         use_doc_unwarping=False,
         use_textline_orientation=False,
@@ -60,6 +84,9 @@ def main():
         "onnxruntime": onnxruntime.__version__,
         "model": f"PP-OCRv6_{args.size}",
         "engine": "onnxruntime-cpu",
+        "intra_threads": 2,
+        "percentile_method": "nearest-rank",
+        "timing_scope": "predecoded-image-to-ocr-result",
         "cpu": cpu_name(),
         "logical_cpus": psutil.cpu_count(),
         "pipeline_init_ms": init_ms,
@@ -68,13 +95,20 @@ def main():
         "inputs": [],
     }
     for path in args.images:
+        try:
+            image = read_image(path)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot decode image: {path}: {error}")
+        started = time.perf_counter()
+        ocr.predict(image)
+        first_ms = (time.perf_counter() - started) * 1000
         for _ in range(args.warmup):
-            ocr.predict(str(path))
+            ocr.predict(image)
         latencies = []
         result = None
         for _ in range(args.runs):
             started = time.perf_counter()
-            result = ocr.predict(str(path))
+            result = ocr.predict(image)
             latencies.append((time.perf_counter() - started) * 1000)
         if not result:
             text_blocks = []
@@ -83,12 +117,10 @@ def main():
         report["inputs"].append(
             {
                 "path": str(path),
-                "latency_ms": {
-                    "samples": latencies,
-                    "p50": statistics.median(latencies),
-                    "p95": percentile(latencies, 0.95),
-                    "max": max(latencies),
-                },
+                "width": image.shape[1],
+                "height": image.shape[0],
+                "first_ms": first_ms,
+                "latency_ms": latency_stats(latencies),
                 "block_count": len(text_blocks),
                 "text": "\n".join(text_blocks),
             }

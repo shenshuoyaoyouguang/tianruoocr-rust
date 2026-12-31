@@ -10,7 +10,7 @@ name: Desktop acceptance (self-hosted Windows)
 #   - Single monitor at 100% display scaling; on other layouts the
 #     selection-drag step is reported as SKIP and multi-monitor/mixed DPI
 #     stays a manual check
-#   - Network access to the PaddleX BOS storage (or models already present in
+#   - Network access to GitHub releases for ONNX Runtime, and to PaddleX BOS (or models already present in
 #     %USERPROFILE%\.paddlex\official_models, in which case the download is skipped)
 #
 # Not covered here and still manual: tray menu interaction, IME behaviour,
@@ -62,9 +62,17 @@ jobs:
         shell: powershell
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Set ONNX Runtime 1.31 for tests and desktop smoke
+        shell: powershell
+        run: ./tools/ci/setup-onnxruntime.ps1
+
       - name: cargo test --workspace --locked (headless)
         shell: powershell
         run: cargo test --workspace --locked
+
+      - name: Benchmark argument and JSON tests
+        shell: powershell
+        run: cargo test -p tianruo-paddle-ocr --locked --features benchmark --example benchmark
 
       - name: cargo build --workspace --release --locked
         shell: powershell
@@ -83,17 +91,22 @@ jobs:
 
       - name: Real-model tests (opt-in ignored tests)
         shell: powershell
-        run: cargo test -p tianruo-desktop --locked -- --ignored
+        run: |
+          $env:TIANRUO_TEXTLINE_ORIENTATION_MODEL = $null
+          $env:TIANRUO_OCR_HOTKEY = 'Ctrl+Shift+F4'
+          cargo test -p tianruo-desktop --locked -- --ignored
 
       - name: Benchmark smoke
         shell: powershell
         run: |
           [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-          $out = & cargo run -p tianruo-paddle-ocr --locked --features benchmark --example benchmark -- "$env:TIANRUO_PADDLE_MODELS" "$env:TIANRUO_OCR_FIXTURE" small 1 5 2>&1 | Out-String
+          $out = & cargo run --quiet -p tianruo-paddle-ocr --locked --features benchmark --example benchmark -- "$env:TIANRUO_PADDLE_MODELS" "$env:TIANRUO_OCR_FIXTURE" small 1 5 2>&1 | Out-String
           $code = $LASTEXITCODE
           if ($code -ne 0) { exit $code }
-          foreach ($needle in @("model=Small", "天若 OCR 测试样例 2026", "第二行：实机验收 ABC 123")) {
-            if ($out -notmatch [regex]::Escape($needle)) { Write-Error "benchmark output is missing expected text"; exit 1 }
+          try { $report = $out | ConvertFrom-Json } catch { throw "benchmark did not return JSON: $out" }
+          if ($report.model -ne 'PP-OCRv6_small' -or $report.inputs.Count -ne 1 -or
+              $report.inputs[0].text -ne "天若 OCR 测试样例 2026`n第二行：实机验收 ABC 123") {
+            throw "benchmark output does not match the fixture: $out"
           }
 
       - name: Desktop smoke (real window, drag-drop, hotkey, tray, clipboard, selection)

@@ -13,8 +13,8 @@ pub enum Capture {
     Idle,
     Waiting {
         result: Receiver<Result<Option<ImageInput>, OcrError>>,
-        // Dropping the sender cancels the popup when the tray hides the app.
-        _cancel: Sender<()>,
+        // None means the tray cancelled the popup and we are waiting for teardown.
+        cancel: Option<Sender<()>>,
     },
 }
 
@@ -39,12 +39,19 @@ impl Capture {
         }
         Ok(Self::Waiting {
             result,
-            _cancel: cancel,
+            cancel: Some(cancel),
         })
     }
 
+    #[cfg(any(windows, test))]
+    pub fn cancel(&mut self) {
+        if let Self::Waiting { cancel, .. } = self {
+            *cancel = None;
+        }
+    }
+
     pub fn poll(&mut self, ctx: &Context) -> Result<Option<ImageInput>, OcrError> {
-        let Self::Waiting { result, .. } = self else {
+        let Self::Waiting { result, cancel } = self else {
             return Ok(None);
         };
         let selection = match result.try_recv() {
@@ -55,7 +62,11 @@ impl Capture {
             }
             Err(TryRecvError::Disconnected) => Err(OcrError::Backend("截图线程已停止".into())),
         };
+        let cancelled = cancel.is_none();
         *self = Self::Idle;
+        if cancelled {
+            return Ok(None);
+        }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -81,7 +92,6 @@ fn window_handle(_: &eframe::Frame) -> Result<isize, OcrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tianruo_core::PixelFormat;
 
     #[test]
     fn disconnected_capture_resets_capture_state() {
@@ -89,10 +99,39 @@ mod tests {
         drop(tx);
         let mut capture = Capture::Waiting {
             result,
-            _cancel: mpsc::channel().0,
+            cancel: Some(mpsc::channel().0),
         };
         assert!(capture.poll(&Context::default()).is_err());
         assert!(matches!(capture, Capture::Idle));
+    }
+
+    #[test]
+    fn tray_hide_waits_for_teardown_and_discards_late_images_without_showing() {
+        let (tx, result) = mpsc::channel();
+        let (cancel, cancelled) = mpsc::channel();
+        let mut capture = Capture::Waiting {
+            result,
+            cancel: Some(cancel),
+        };
+        let ctx = Context::default();
+        capture.cancel();
+        capture.cancel();
+        assert_eq!(cancelled.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(capture.poll(&ctx).unwrap().is_none());
+        assert!(matches!(capture, Capture::Waiting { .. }));
+
+        tx.send(Ok(Some(sample_image()))).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            assert!(capture.poll(&ctx).unwrap().is_none());
+        });
+        output.textures_delta.clear();
+        assert!(matches!(capture, Capture::Idle));
+        assert!(
+            !output.viewport_output[&eframe::egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, ViewportCommand::Visible(true) | ViewportCommand::Focus))
+        );
     }
 
     #[test]
@@ -101,7 +140,7 @@ mod tests {
         tx.send(Ok(None)).unwrap();
         let mut capture = Capture::Waiting {
             result,
-            _cancel: mpsc::channel().0,
+            cancel: Some(mpsc::channel().0),
         };
         let ctx = Context::default();
         let mut output = ctx.run_ui(Default::default(), |_| {
@@ -115,8 +154,9 @@ mod tests {
         );
         assert!(matches!(capture, Capture::Idle));
     }
+
     fn sample_image() -> ImageInput {
-        ImageInput::new(2, 1, 6, PixelFormat::Rgb8, vec![1, 2, 3, 4, 5, 6]).unwrap()
+        ImageInput::from_rgb8(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap()
     }
 
     #[test]
@@ -125,7 +165,7 @@ mod tests {
         tx.send(Ok(Some(sample_image()))).unwrap();
         let mut capture = Capture::Waiting {
             result,
-            _cancel: mpsc::channel().0,
+            cancel: Some(mpsc::channel().0),
         };
         let ctx = Context::default();
         let mut selected = None;
@@ -148,7 +188,7 @@ mod tests {
             .unwrap();
         let mut capture = Capture::Waiting {
             result,
-            _cancel: mpsc::channel().0,
+            cancel: Some(mpsc::channel().0),
         };
         let ctx = Context::default();
         let mut polled = Ok(None);
@@ -169,7 +209,7 @@ mod tests {
         let (_tx, result) = mpsc::channel::<Result<Option<ImageInput>, OcrError>>();
         let mut capture = Capture::Waiting {
             result,
-            _cancel: mpsc::channel().0,
+            cancel: Some(mpsc::channel().0),
         };
         let ctx = Context::default();
         let mut polled = Err(OcrError::Backend(String::new()));

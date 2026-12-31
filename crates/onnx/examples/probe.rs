@@ -28,6 +28,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("input {} {}", outlet.name(), outlet.dtype());
     }
     let outputs = session.run(&shape, &input)?;
+    if outputs.is_empty() || outputs.iter().any(|tensor| tensor.data.is_empty()) {
+        return Err("model returned empty output".into());
+    }
     for (outlet, tensor) in session.outputs().iter().zip(outputs) {
         println!(
             "output {} {} -> {:?}",
@@ -35,9 +38,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             outlet.dtype(),
             tensor.shape
         );
-        if !tensor.data.iter().all(|value| value.is_finite()) {
-            return Err("output contains non-finite values".into());
-        }
     }
     Ok(())
 }

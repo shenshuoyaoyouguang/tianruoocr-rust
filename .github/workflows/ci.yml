@@ -30,6 +30,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -40,11 +44,20 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
+      - name: Python model and benchmark tooling tests
+        run: python -m unittest discover -s tools
+
       - name: cargo clippy (-D warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Set ONNX Runtime 1.31 for tests
+        run: ./tools/ci/setup-onnxruntime.ps1
+
       - name: cargo test --workspace --locked (headless UI and capture tests)
         run: cargo test --workspace --locked
+
+      - name: Benchmark argument and JSON tests
+        run: cargo test -p tianruo-paddle-ocr --locked --features benchmark --example benchmark
 
       - name: cargo build --release
         run: cargo build --workspace --release --locked
@@ -76,20 +89,24 @@ jobs:
             "TIANRUO_OCR_FIXTURE=$env:GITHUB_WORKSPACE\apps\desktop\tests\fixtures\ocr_sample.png"
           ) | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
 
-      - name: Real-model tests (opt-in ignored tests of tianruo-desktop)
+      - name: Set ONNX Runtime 1.31 for model tests
+        run: ./tools/ci/setup-onnxruntime.ps1
+
+      - name: Desktop model tests
         run: cargo test -p tianruo-desktop --locked -- --ignored
+
+      - name: Official OCR and rotated reading order
+        run: cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
 
       - name: Benchmark smoke
         shell: pwsh
         run: |
-          $out = cargo run -p tianruo-paddle-ocr --locked --features benchmark --example benchmark -- "$env:TIANRUO_PADDLE_MODELS" "$env:TIANRUO_OCR_FIXTURE" small 1 5 2>&1 | Out-String
+          $out = cargo run --quiet -p tianruo-paddle-ocr --locked --features benchmark --example benchmark -- "$env:TIANRUO_PADDLE_MODELS" "$env:TIANRUO_OCR_FIXTURE" small 1 5 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Output $out
           if ($code -ne 0) { exit $code }
-          $checks = @("model=Small", "天若 OCR 测试样例 2026", "第二行：实机验收 ABC 123")
-          foreach ($needle in $checks) {
-            if ($out -notmatch [regex]::Escape($needle)) {
-              Write-Error "benchmark output is missing expected text: $needle"
-              exit 1
-            }
+          try { $report = $out | ConvertFrom-Json } catch { throw "benchmark did not return JSON: $out" }
+          if ($report.model -ne 'PP-OCRv6_small' -or $report.inputs.Count -ne 1 -or
+              $report.inputs[0].text -ne "天若 OCR 测试样例 2026`n第二行：实机验收 ABC 123") {
+            throw "benchmark output does not match the fixture: $out"
           }

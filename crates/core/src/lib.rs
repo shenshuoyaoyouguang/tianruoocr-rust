@@ -5,7 +5,7 @@ mod worker;
 
 pub use image::{ImageInput, PixelFormat};
 use std::fmt;
-pub use worker::{OcrWorker, WorkerClosed};
+pub use worker::{OcrCompletion, OcrWorker, WorkerClosed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Generation(pub u64);
@@ -94,11 +94,63 @@ impl OcrResult {
     }
 }
 
+/// Join wrapped OCR lines, keeping sentence and paragraph boundaries.
+pub fn merge_lines(text: &str) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let mut lines = text.split('\n').map(str::trim);
+    let mut previous = lines.next().unwrap_or_default();
+    let mut merged = String::with_capacity(text.len());
+    merged.push_str(previous);
+    for line in lines {
+        if previous.is_empty()
+            || line.is_empty()
+            || previous.ends_with(['.', '。', '!', '！', '?', '？'])
+        {
+            merged.push('\n');
+        } else if previous
+            .strip_suffix('-')
+            .is_some_and(|prefix| prefix.ends_with(|c: char| c.is_ascii_alphabetic()))
+            && line.starts_with(|c: char| c.is_ascii_alphabetic())
+        {
+            merged.pop();
+        } else if previous.ends_with(',')
+            || (previous.ends_with(|c: char| c.is_ascii_alphanumeric())
+                && line.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        {
+            merged.push(' ');
+        }
+        merged.push_str(line);
+        previous = line;
+    }
+    merged
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcrStage {
+    ModelLoad,
+    Inference,
+    Detection,
+    Recognition,
+    Worker,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum OcrError {
     InvalidImage(&'static str),
     InvalidOptions(&'static str),
     Backend(String),
+    Stage { stage: OcrStage, message: String },
+}
+
+impl OcrError {
+    pub fn at(stage: OcrStage, error: impl fmt::Display) -> Self {
+        Self::Stage {
+            stage,
+            message: error.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for OcrError {
@@ -107,6 +159,7 @@ impl fmt::Display for OcrError {
             Self::InvalidImage(reason) => write!(f, "invalid OCR image: {reason}"),
             Self::InvalidOptions(reason) => write!(f, "invalid OCR options: {reason}"),
             Self::Backend(message) => f.write_str(message),
+            Self::Stage { stage, message } => write!(f, "{stage:?}: {message}"),
         }
     }
 }
@@ -121,6 +174,30 @@ pub trait OcrBackend: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joins_wrapped_words_and_preserves_paragraphs() {
+        for (input, expected) in [
+            ("", ""),
+            ("中\n文。 \n下一行", "中文。\n下一行"),
+            ("天\n若\n\n\nhello\nworld", "天若\n\n\nhello world"),
+            ("\nfirst\n\nlast\n", "\nfirst\n\nlast\n"),
+            ("Done.\nNext", "Done.\nNext"),
+            ("OK!\nNext", "OK!\nNext"),
+            ("123\n456", "123 456"),
+            ("Order\n123", "Order 123"),
+            ("-\nitem", "-item"),
+            ("甲-\n乙", "甲-乙"),
+            ("hello\nworld,\nfriend.", "hello world, friend."),
+            ("inter-\nnational\n\nnext", "international\n\nnext"),
+            ("Rust 2024\nedition", "Rust 2024 edition"),
+            ("-\n一", "-一"),
+            (" \n", ""),
+        ] {
+            assert_eq!(merge_lines(input), expected);
+            assert_eq!(merge_lines(&input.replace('\n', "\r\n")), expected);
+        }
+    }
 
     #[test]
     fn checks_numeric_option_limits() {

@@ -9,6 +9,7 @@ publish = false
 tianruo-core = { path = "../../crates/core" }
 tianruo-paddle-ocr = { path = "../../crates/paddle-ocr" }
 tianruo-windows-platform = { path = "../../crates/windows-platform" }
+roxmltree = "=0.21.3"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 eframe = { version = "0.38.1", default-features = false, features = [
     "accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11",

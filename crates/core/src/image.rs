@@ -30,6 +30,14 @@ pub struct ImageInput {
 }
 
 impl ImageInput {
+    /// Takes ownership of tightly packed, top-down RGB pixels.
+    pub fn from_rgb8(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self, OcrError> {
+        let stride = (width as usize)
+            .checked_mul(3)
+            .ok_or(OcrError::InvalidImage("row size overflow"))?;
+        Self::new(width, height, stride, PixelFormat::Rgb8, bytes)
+    }
+
     pub fn new(
         width: u32,
         height: u32,
@@ -84,6 +92,22 @@ impl ImageInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_rgb_checks_dimensions_and_exact_length() {
+        let image = ImageInput::from_rgb8(2, 3, vec![1; 18]).unwrap();
+        assert_eq!(image.format(), PixelFormat::Rgb8);
+        assert_eq!(image.stride(), 6);
+        for (w, h, len) in [
+            (0, 1, 0),
+            (1, 0, 0),
+            (2, 3, 17),
+            (2, 3, 19),
+            (u32::MAX, u32::MAX, 0),
+        ] {
+            assert!(ImageInput::from_rgb8(w, h, vec![0; len]).is_err());
+        }
+    }
 
     #[test]
     fn retains_padded_rows() {

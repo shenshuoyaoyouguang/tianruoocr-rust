@@ -1,4 +1,7 @@
-use super::{CapturedDesktop, capture::capture_with_bitmap};
+use super::{
+    ScreenBounds,
+    capture::{CaptureHandles, capture_with_bitmap},
+};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use tianruo_core::{ImageInput, OcrError, Point};
 use windows::{
@@ -9,12 +12,19 @@ use windows::{
             InvalidateRect, PAINTSTRUCT, SRCCOPY, WHITE_BRUSH,
         },
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE},
+            Input::KeyboardAndMouse::{
+                GetCapture, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture,
+                UnregisterHotKey, VK_ESCAPE,
+            },
             WindowsAndMessaging::*,
         },
     },
     core::w,
 };
+
+const RELEASING: isize = 1;
+const CANCELLED: isize = 2;
+const ESCAPE_HOTKEY: i32 = 1;
 
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -23,7 +33,11 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
-        if matches!(message, WM_DESTROY | WM_CANCELMODE | WM_DISPLAYCHANGE) {
+        if matches!(message, WM_DESTROY | WM_CANCELMODE | WM_DISPLAYCHANGE)
+            || (message == WM_CAPTURECHANGED && GetWindowLongPtrW(hwnd, GWLP_USERDATA) != RELEASING)
+        {
+            // Sent messages can run inside GetMessageW before an already queued button-up.
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, CANCELLED);
             PostQuitMessage(0);
             return LRESULT(0);
         }
@@ -65,15 +79,26 @@ pub fn select_screen_region(
             WS_POPUP,
             desktop.origin.x,
             desktop.origin.y,
-            desktop.image.width() as i32,
-            desktop.image.height() as i32,
+            desktop.width,
+            desktop.height,
             None,
             None,
             Some(instance),
             None,
         )
         .map_err(|err| OcrError::Backend(format!("CreateWindowExW failed: {err}")))?;
-        let result = run_selection(hwnd, &desktop, handles.memory, cancelled);
+        // Focus cannot deliver Escape if another window has registered it globally.
+        let result =
+            match RegisterHotKey(Some(hwnd), ESCAPE_HOTKEY, MOD_NOREPEAT, VK_ESCAPE.0.into()) {
+                Ok(()) => {
+                    let result = run_selection(hwnd, desktop, &handles, cancelled);
+                    let _ = UnregisterHotKey(Some(hwnd), ESCAPE_HOTKEY);
+                    result
+                }
+                Err(err) => Err(OcrError::Backend(format!(
+                    "无法注册 Esc 取消截图，请检查热键冲突：{err}"
+                ))),
+            };
         let _ = DestroyWindow(hwnd);
         result
     }
@@ -81,8 +106,8 @@ pub fn select_screen_region(
 
 fn run_selection(
     hwnd: HWND,
-    desktop: &CapturedDesktop,
-    bitmap: HDC,
+    desktop: ScreenBounds,
+    handles: &CaptureHandles,
     cancelled: &Receiver<()>,
 ) -> Result<Option<ImageInput>, OcrError> {
     let mut anchor = None;
@@ -94,6 +119,17 @@ fn run_selection(
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
         let _ = InvalidateRect(Some(hwnd), None, false);
         loop {
             match GetMessageW(&mut msg, None, 0, 0).0 {
@@ -101,19 +137,22 @@ fn run_selection(
                 0 => return Ok(None),
                 _ => {}
             }
+            if !IsWindow(Some(hwnd)).as_bool()
+                || GetWindowLongPtrW(hwnd, GWLP_USERDATA) == CANCELLED
+            {
+                return Ok(None);
+            }
             if msg.hwnd != hwnd {
                 DispatchMessageW(&msg);
                 continue;
             }
             match msg.message {
                 WM_TIMER => {
-                    // A hotkey may open the popup while another process owns keyboard focus.
-                    if !matches!(cancelled.try_recv(), Err(TryRecvError::Empty))
-                        || GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0
-                    {
+                    if !matches!(cancelled.try_recv(), Err(TryRecvError::Empty)) {
                         return Ok(None);
                     }
                 }
+                WM_HOTKEY if msg.wParam.0 == ESCAPE_HOTKEY as usize => return Ok(None),
                 WM_KEYDOWN if msg.wParam.0 == VK_ESCAPE.0 as usize => return Ok(None),
                 WM_RBUTTONDOWN => return Ok(None),
                 WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
@@ -124,13 +163,28 @@ fn run_selection(
                     });
                     if msg.message == WM_LBUTTONDOWN {
                         SetCapture(hwnd);
+                        if GetCapture() != hwnd {
+                            return Ok(None);
+                        }
                         anchor = Some(pointer);
                     }
                     let Some(start) = anchor else { continue };
                     if msg.message == WM_LBUTTONUP {
-                        let _ = ReleaseCapture();
+                        if GetCapture() != hwnd
+                            || !matches!(cancelled.try_recv(), Err(TryRecvError::Empty))
+                        {
+                            return Ok(None);
+                        }
+                        // ReleaseCapture synchronously sends WM_CAPTURECHANGED even on success.
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, RELEASING);
+                        if ReleaseCapture().is_err()
+                            || GetWindowLongPtrW(hwnd, GWLP_USERDATA) == CANCELLED
+                        {
+                            return Ok(None);
+                        }
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                         anchor = None;
-                        if let Some(image) = desktop.crop_drag(start, pointer)? {
+                        if let Some(image) = desktop.read_drag(handles.pixels(), start, pointer)? {
                             return Ok(Some(image));
                         }
                     }
@@ -142,7 +196,7 @@ fn run_selection(
                     };
                     let _ = InvalidateRect(Some(hwnd), Some(&dirty), false);
                 }
-                WM_PAINT => paint_selection(hwnd, bitmap, anchor, pointer)?,
+                WM_PAINT => paint_selection(hwnd, handles.memory, anchor, pointer)?,
                 _ => {
                     DispatchMessageW(&msg);
                 }
