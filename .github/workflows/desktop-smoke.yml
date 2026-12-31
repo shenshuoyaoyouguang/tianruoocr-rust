@@ -91,7 +91,10 @@ jobs:
 
       - name: Real-model tests (opt-in ignored tests)
         shell: powershell
-        run: cargo test -p tianruo-desktop --locked -- --ignored
+        run: |
+          $env:TIANRUO_TEXTLINE_ORIENTATION_MODEL = $null
+          $env:TIANRUO_OCR_HOTKEY = 'Ctrl+Shift+F4'
+          cargo test -p tianruo-desktop --locked -- --ignored
 
       - name: Benchmark smoke
         shell: powershell

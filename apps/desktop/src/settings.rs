@@ -9,7 +9,7 @@ use tianruo_paddle_ocr::ModelSize;
 const MAX_CPU_THREADS: usize = 256;
 const HISTORY_LIMIT: std::ops::RangeInclusive<usize> = 1..=1000;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Settings {
     model: ModelSize,
     pub cpu_threads: usize,
@@ -167,6 +167,7 @@ impl Settings {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, status: &mut Option<String>) {
+        let before = status.as_ref().map(|_| self.clone());
         ui.horizontal(|ui| {
             ui.label("模型档位");
             for size in ModelSize::ALL {
@@ -177,8 +178,9 @@ impl Settings {
             egui::Slider::new(&mut self.cpu_threads, 0..=MAX_CPU_THREADS)
                 .text("CPU 线程数（0 为自动）"),
         );
-        ui.label("模型目录（留空时使用程序旁的 models 文件夹）");
-        ui.text_edit_singleline(&mut self.directory);
+        let directory = ui.label("模型目录（留空时使用程序旁的 models 文件夹）");
+        ui.text_edit_singleline(&mut self.directory)
+            .labelled_by(directory.id);
         ui.label(
             "模型和线程设置重启生效。环境变量 TIANRUO_OCR_MODEL 和 TIANRUO_PADDLE_MODELS 优先。",
         );
@@ -188,6 +190,9 @@ impl Settings {
         });
         ui.checkbox(&mut self.merge_lines, "识别后自动合并断行");
         ui.add(egui::Slider::new(&mut self.history_limit, HISTORY_LIMIT).text("历史条数"));
+        if before.as_ref().is_some_and(|previous| previous != self) {
+            *status = None;
+        }
         if ui.button("保存设置").clicked() {
             *status = Some(match settings_path().and_then(|path| self.save(&path)) {
                 Ok(()) => "已保存设置".into(),

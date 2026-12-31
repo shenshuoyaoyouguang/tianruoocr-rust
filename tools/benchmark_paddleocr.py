@@ -25,6 +25,20 @@ def latency_stats(latencies):
     }
 
 
+def read_image(path):
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as source:
+        image = ImageOps.exif_transpose(source)
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        # PaddleOCR expects a contiguous BGR array.
+        return np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
+
+
 def cpu_name():
     try:
         cpu_info = Path("/proc/cpuinfo").read_text(errors="ignore")
@@ -49,7 +63,6 @@ def main():
         if not path.is_file():
             parser.error(f"image does not exist: {path}")
 
-    import cv2
     import onnxruntime
     import psutil
     from paddleocr import PaddleOCR
@@ -82,9 +95,10 @@ def main():
         "inputs": [],
     }
     for path in args.images:
-        image = cv2.imread(str(path))
-        if image is None:
-            parser.error(f"cannot decode image: {path}")
+        try:
+            image = read_image(path)
+        except (OSError, ValueError) as error:
+            parser.error(f"cannot decode image: {path}: {error}")
         started = time.perf_counter()
         ocr.predict(image)
         first_ms = (time.perf_counter() - started) * 1000

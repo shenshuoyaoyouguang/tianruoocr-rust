@@ -63,17 +63,6 @@ pub fn select_screen_region(
 }
 
 #[cfg(any(windows, test))]
-fn ensure_escape_available(registered: bool, foreground: bool) -> Result<(), OcrError> {
-    if registered || foreground {
-        Ok(())
-    } else {
-        Err(OcrError::Backend(
-            "无法注册 Esc 热键或激活截图窗口，请重试".into(),
-        ))
-    }
-}
-
-#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 struct ScreenBounds {
     origin: Point,
@@ -175,14 +164,6 @@ pub fn crop_region(
 mod tests {
     use super::*;
     use tianruo_core::PixelFormat;
-
-    #[test]
-    fn selection_requires_an_escape_delivery_path() {
-        assert!(ensure_escape_available(true, true).is_ok());
-        assert!(ensure_escape_available(true, false).is_ok());
-        assert!(ensure_escape_available(false, true).is_ok());
-        assert!(ensure_escape_available(false, false).is_err());
-    }
 
     fn desktop() -> CapturedDesktop {
         CapturedDesktop {

@@ -1,7 +1,6 @@
 use super::{
     ScreenBounds,
     capture::{CaptureHandles, capture_with_bitmap},
-    ensure_escape_available,
 };
 use std::sync::mpsc::{Receiver, TryRecvError};
 use tianruo_core::{ImageInput, OcrError, Point};
@@ -14,8 +13,8 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetCapture, GetFocus, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture,
-                SetFocus, UnregisterHotKey, VK_ESCAPE,
+                GetCapture, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, SetCapture,
+                UnregisterHotKey, VK_ESCAPE,
             },
             WindowsAndMessaging::*,
         },
@@ -88,13 +87,18 @@ pub fn select_screen_region(
             None,
         )
         .map_err(|err| OcrError::Backend(format!("CreateWindowExW failed: {err}")))?;
-        // If another app owns Escape, keep focused key and right-click cancellation.
-        let registered =
-            RegisterHotKey(Some(hwnd), ESCAPE_HOTKEY, MOD_NOREPEAT, VK_ESCAPE.0.into()).is_ok();
-        let result = run_selection(hwnd, desktop, &handles, cancelled, registered);
-        if registered {
-            let _ = UnregisterHotKey(Some(hwnd), ESCAPE_HOTKEY);
-        }
+        // Focus cannot deliver Escape if another window has registered it globally.
+        let result =
+            match RegisterHotKey(Some(hwnd), ESCAPE_HOTKEY, MOD_NOREPEAT, VK_ESCAPE.0.into()) {
+                Ok(()) => {
+                    let result = run_selection(hwnd, desktop, &handles, cancelled);
+                    let _ = UnregisterHotKey(Some(hwnd), ESCAPE_HOTKEY);
+                    result
+                }
+                Err(err) => Err(OcrError::Backend(format!(
+                    "无法注册 Esc 取消截图，请检查热键冲突：{err}"
+                ))),
+            };
         let _ = DestroyWindow(hwnd);
         result
     }
@@ -105,7 +109,6 @@ fn run_selection(
     desktop: ScreenBounds,
     handles: &CaptureHandles,
     cancelled: &Receiver<()>,
-    registered: bool,
 ) -> Result<Option<ImageInput>, OcrError> {
     let mut anchor = None;
     let mut pointer = Point::default();
@@ -114,15 +117,8 @@ fn run_selection(
         if SetTimer(Some(hwnd), 1, 50, None) == 0 {
             return Err(OcrError::Backend("SetTimer failed".into()));
         }
-        // Without the global hotkey, require foreground activation before showing the overlay.
-        let activated = !registered && SetForegroundWindow(hwnd).as_bool();
-        ensure_escape_available(registered, activated && GetForegroundWindow() == hwnd)?;
         let _ = ShowWindow(hwnd, SW_SHOW);
-        if registered {
-            let _ = SetForegroundWindow(hwnd);
-        } else {
-            let _ = SetFocus(Some(hwnd));
-        }
+        let _ = SetForegroundWindow(hwnd);
         if GetForegroundWindow() != hwnd {
             let _ = SetWindowPos(
                 hwnd,
@@ -143,7 +139,6 @@ fn run_selection(
             }
             if !IsWindow(Some(hwnd)).as_bool()
                 || GetWindowLongPtrW(hwnd, GWLP_USERDATA) == CANCELLED
-                || (!registered && (GetForegroundWindow() != hwnd || GetFocus() != hwnd))
             {
                 return Ok(None);
             }

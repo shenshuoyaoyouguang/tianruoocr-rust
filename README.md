@@ -31,6 +31,8 @@ TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small c
 
 On Windows, the desktop, benchmark and tests require the x64 CPU ONNX Runtime (1.31 or newer). Set `ORT_DYLIB_PATH` to the full path of `onnxruntime.dll`, or place the DLL beside the executable. If it is missing or incompatible, replace it at that path and click **重试加载模型**. Both Windows workflows use [the same verified 1.31.0 download](tools/ci/setup-onnxruntime.ps1).
 
+The capture shortcut defaults to `Ctrl+Shift+F4`. Set `TIANRUO_OCR_HOTKEY` to another shortcut or `disabled`. Escape alone is reserved for cancelling selection. If another app owns Escape, capture reports the conflict instead of opening an overlay that cannot receive it.
+
 ## Official-model regression
 
 Run the opt-in official-model test with the model files and fixture configured. Regular workspace tests skip it.

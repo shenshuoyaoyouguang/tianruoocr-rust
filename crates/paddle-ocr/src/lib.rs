@@ -13,6 +13,8 @@ use tianruo_core::{
 };
 use tianruo_onnx::OnnxSession;
 
+pub const MAX_DETECTION_SIDE: u32 = 4000;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelSize {
     Tiny,

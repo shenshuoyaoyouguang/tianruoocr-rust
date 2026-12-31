@@ -255,7 +255,9 @@ function Invoke-Button($Window, [string]$NamePart) {
 
 # ---------------------------------------------------------------- app / helper process helpers
 function Start-App([string]$Path, [hashtable]$EnvVars, [string]$LogPrefix) {
-    foreach ($key in $EnvVars.Keys) { Set-Item -Path ("Env:" + $key) -Value $EnvVars[$key] }
+    $EnvVars.APPDATA = $settingsDir
+    $EnvVars.TIANRUO_OCR_HOTKEY = 'Ctrl+Shift+F4'
+    $EnvVars.TIANRUO_TEXTLINE_ORIENTATION_MODEL = $null
     $params = @{
         FilePath               = $Path
         WorkingDirectory       = (Split-Path -Path $Path -Parent)
@@ -263,13 +265,17 @@ function Start-App([string]$Path, [hashtable]$EnvVars, [string]$LogPrefix) {
         RedirectStandardOutput = ($LogPrefix + ".out.log")
         RedirectStandardError  = ($LogPrefix + ".err.log")
     }
-    # The desktop reads settings.ini from APPDATA. Do not inherit the runner user's settings.
-    $oldAppData = $env:APPDATA
+    $previous = @{}
     try {
-        $env:APPDATA = $settingsDir
+        foreach ($key in $EnvVars.Keys) {
+            $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+            Set-Item -LiteralPath "Env:$key" -Value $EnvVars[$key]
+        }
         return (Start-Process @params)
     } finally {
-        $env:APPDATA = $oldAppData
+        foreach ($key in $previous.Keys) {
+            Set-Item -LiteralPath "Env:$key" -Value $previous[$key]
+        }
     }
 }
 

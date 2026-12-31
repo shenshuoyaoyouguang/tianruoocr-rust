@@ -116,6 +116,7 @@ struct Desktop {
     generation: u64,
     pending: Option<Generation>,
     text: String,
+    reset_editor: bool,
     history: VecDeque<String>,
     show_history: bool,
     search: editor::Search,
@@ -332,6 +333,7 @@ impl Desktop {
         }
         self.error = None;
         self.search.reset();
+        self.reset_editor = true;
         self.history.push_back(text.clone());
         self.trim_history();
         self.text = text;
@@ -353,15 +355,22 @@ impl Desktop {
     fn windows(&mut self, ctx: &egui::Context) {
         egui::Window::new("设置")
             .open(&mut self.show_settings)
+            .vscroll(true)
             .default_width(380.0)
             .show(ctx, |ui| self.settings.ui(ui, &mut self.settings_status));
         self.trim_history();
         egui::Window::new("导入旧版 OCR2 参数")
             .open(&mut self.show_legacy_import)
+            .vscroll(true)
             .default_width(420.0)
             .show(ctx, |ui| {
-                ui.label("输入旧版 Data/my.Config 的路径。只读取 OCR2 检测参数，不修改源文件。");
-                if ui.text_edit_singleline(&mut self.legacy_path).changed() {
+                let path = ui
+                    .label("输入旧版 Data/my.Config 的路径。只读取 OCR2 检测参数，不修改源文件。");
+                if ui
+                    .text_edit_singleline(&mut self.legacy_path)
+                    .labelled_by(path.id)
+                    .changed()
+                {
                     self.legacy_preview.clear();
                 }
                 if ui.button("读取并预览").clicked() {
@@ -372,10 +381,24 @@ impl Desktop {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
                 if let Some(config) = self.legacy_preview.config {
-                    ui.label(format!("检测边长：{:?}", config.det_limit_side_len));
-                    ui.label(format!("框分数阈值：{:?}", config.det_box_score_threshold));
-                    ui.label(format!("二值化阈值：{:?}", config.det_binary_threshold));
-                    ui.label(format!("扩张比例：{:?}", config.det_unclip_ratio));
+                    if let (Some(original), Some(limit)) =
+                        (config.det_limit_side_len, config.detection_limit())
+                    {
+                        if original == limit {
+                            ui.label(format!("检测边长：{limit}"));
+                        } else {
+                            ui.label(format!("检测边长：旧版 {original}，已调整为上限 {limit}"));
+                        }
+                    }
+                    for (label, value) in [
+                        ("框分数阈值", config.det_box_score_threshold),
+                        ("二值化阈值", config.det_binary_threshold),
+                        ("扩张比例", config.det_unclip_ratio),
+                    ] {
+                        if let Some(value) = value {
+                            ui.label(format!("{label}：{value}"));
+                        }
+                    }
                     if ui.button("应用到当前会话").clicked() {
                         if let EngineState::Ready(engine) = &mut self.engine {
                             engine.options = config.apply_to(engine.options);
@@ -759,6 +782,35 @@ mod tests {
     }
 
     #[test]
+    fn new_ocr_does_not_inherit_a_search_selection() {
+        use egui::accesskit::Role;
+        let mut harness = harness_for(Desktop {
+            engine: EngineState::Ready(stub_engine(text_result("Invoice 12345 paid"))),
+            text: "Old ref:abcde now".into(),
+            ..Default::default()
+        });
+        harness.run();
+        harness.get_by_label("查找替换").click();
+        harness.run();
+        harness
+            .get_all_by_role(Role::TextInput)
+            .next()
+            .unwrap()
+            .set_text_value_accesskit("abcde");
+        harness.run();
+        harness.get_by_label("查找下一处").click();
+        harness.run();
+        assert!(harness.get_by_role(Role::MultilineTextInput).is_focused());
+        drop_file(&mut harness, &test_png());
+        pump_until(&mut harness, Duration::from_secs(5), |app| {
+            app.text == "Invoice 12345 paid"
+        });
+        harness.get_by_role(Role::MultilineTextInput).type_text("X");
+        harness.run();
+        assert_eq!(harness.state().text, "Invoice 12345 paidX");
+    }
+
+    #[test]
     fn merged_copy_matches_editor_without_changing_the_original() {
         let mut harness = harness_for(Desktop {
             text: "123\n456".into(),
@@ -1039,6 +1091,43 @@ mod tests {
             .textures_delta
             .clear();
         assert_eq!(app.history, ["三", "四"]);
+    }
+
+    #[test]
+    fn settings_and_import_paths_are_named_and_actions_scroll_into_view() {
+        for legacy in [false, true] {
+            let mut app = Desktop {
+                show_settings: !legacy,
+                show_legacy_import: legacy,
+                settings_status: Some("已保存设置".into()),
+                ..Default::default()
+            };
+            app.legacy_preview.config = Some(legacy_config::LegacyConfig {
+                det_limit_side_len: Some(0),
+                det_box_score_threshold: Some(0.65),
+                det_binary_threshold: Some(0.3),
+                det_unclip_ratio: Some(1.5),
+            });
+            let mut harness = harness_for(app);
+            harness.set_size(egui::vec2(340., 200.));
+            harness.run();
+            let path = harness.get_by_role(egui::accesskit::Role::TextInput);
+            let name = path.accesskit_node().label().unwrap();
+            let action = if legacy {
+                assert!(name.contains("my.Config"));
+                harness.get_by_label("检测边长：旧版 0，已调整为上限 4000");
+                "应用到当前会话"
+            } else {
+                assert!(name.contains("模型目录"));
+                path.set_text_value_accesskit("new_folder");
+                harness.run();
+                assert!(harness.state().settings_status.is_none());
+                "保存设置"
+            };
+            harness.get_by_label(action).scroll_to_me();
+            harness.run();
+            assert!(harness.get_by_label(action).rect().bottom() <= 200.);
+        }
     }
 
     #[test]

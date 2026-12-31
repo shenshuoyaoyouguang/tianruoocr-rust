@@ -22,7 +22,7 @@ $env:TIANRUO_OCR_MODEL = "small"
 python tools/verify_models.py $env:TIANRUO_PADDLE_MODELS --size small
 ```
 
-The Windows CI artifact contains the desktop executable, any runtime DLLs emitted beside it and the manifest. Supply model files separately. The build checks do not exercise inference or the Windows GUI.
+Windows CI builds and tests the app but does not publish a release package. Follow the build and staging commands in [package-runtime.ps1](../tools/package-runtime.ps1), then use [verify_models.py](../tools/verify_models.py) below to add models to the same directory.
 
 The six upstream model cards declare [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0). When redistributing weights, include the license text, preserve applicable PaddleOCR/PaddleX attribution and NOTICE files, and document changes to the models.
 
@@ -32,10 +32,10 @@ Run from the Rust workspace in a Git checkout with Python 3.11+ and Git on PATH.
 
 ```powershell
 python tools/verify_models.py $env:TIANRUO_PADDLE_MODELS --size small `
-  --package target/artifact --license C:\Tianruo\licenses\LICENSE `
+  --package target/tianruo-win-x64 --license C:\Tianruo\licenses\LICENSE `
   --notice C:\Tianruo\licenses\NOTICE
 ```
 
-This creates `target/artifact/models/` beside the executable. It includes the selected model folders, `LICENSE`, `NOTICE`, the full pinned `manifest.toml` and `SHA256SUMS` covering every packaged file except the report itself. Omit `--size` to ship all three pairs. The recognizer dictionary is embedded in `inference.yml`, so changing it fails the SHA-256 check.
+This creates `target/tianruo-win-x64/models/` beside the executable. It includes the selected model folders, `LICENSE`, `NOTICE`, the full pinned `manifest.toml` and `SHA256SUMS` covering every packaged file except the report itself. Omit `--size` to ship all three pairs. The recognizer dictionary is embedded in `inference.yml`, so changing it fails the SHA-256 check.
 
 Packaging rejects tracked ONNX and Paddle weights in the project checkout and an existing destination `models/`. It verifies the staged copies before publishing the directory. Use a fresh staging directory for each release.

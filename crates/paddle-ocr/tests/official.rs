@@ -81,6 +81,34 @@ fn installed_sizes_match_the_official_fixture() {
                 "{size:?}: {block:?}"
             );
         }
+        if size == ModelSize::Small {
+            use imageproc::geometric_transformations::{
+                Border, Interpolation, rotate_about_center_no_crop,
+            };
+            let tilted = rotate_about_center_no_crop(
+                &rgb,
+                20_f32.to_radians(),
+                Interpolation::Bilinear,
+                Border::Constant(image::Rgb([255; 3])),
+            );
+            let result = engine
+                .recognize(&OcrRequest {
+                    image: ImageInput::from_rgb8(
+                        tilted.width(),
+                        tilted.height(),
+                        tilted.into_raw(),
+                    )
+                    .unwrap(),
+                    ..request
+                })
+                .unwrap();
+            assert_eq!(
+                normalize(result.text()),
+                expected,
+                "clockwise 20°: {:?}",
+                result.blocks
+            );
+        }
         if orientation.is_some() {
             let rotated = image::imageops::rotate180(&rgb);
             let inverted = OcrRequest {

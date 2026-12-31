@@ -111,8 +111,13 @@ impl Desktop {
             });
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
+            let id = ui.make_persistent_id("ocr_text");
+            if std::mem::take(&mut self.reset_editor) {
+                // A new OCR document must not inherit the previous selection or undo stack.
+                egui::TextEdit::store_state(ui.ctx(), id, Default::default());
+            }
             let mut output = egui::TextEdit::multiline(&mut self.text)
-                .id_salt("ocr_text")
+                .id(id)
                 .hint_text("在此粘贴或编辑文字")
                 .desired_width(f32::INFINITY)
                 .min_size(ui.available_size())

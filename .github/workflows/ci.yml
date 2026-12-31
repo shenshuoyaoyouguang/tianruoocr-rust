@@ -92,8 +92,11 @@ jobs:
       - name: Set ONNX Runtime 1.31 for model tests
         run: ./tools/ci/setup-onnxruntime.ps1
 
-      - name: Real-model tests (opt-in ignored tests of tianruo-desktop)
+      - name: Desktop model tests
         run: cargo test -p tianruo-desktop --locked -- --ignored
+
+      - name: Official OCR and rotated reading order
+        run: cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
 
       - name: Benchmark smoke
         shell: pwsh

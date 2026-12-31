@@ -9,6 +9,7 @@ use std::{
 
 use roxmltree::{Document, Node};
 use tianruo_core::OcrOptions;
+use tianruo_paddle_ocr::MAX_DETECTION_SIDE;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LegacyConfig {
@@ -19,11 +20,17 @@ pub struct LegacyConfig {
 }
 
 impl LegacyConfig {
+    pub fn detection_limit(self) -> Option<u32> {
+        // Zero meant no downscaling in WinForms. Keep the new detector's safety limit.
+        self.det_limit_side_len.map(|side| match side {
+            1..=MAX_DETECTION_SIDE => side,
+            _ => MAX_DETECTION_SIDE,
+        })
+    }
+
     pub fn apply_to(self, current: OcrOptions) -> OcrOptions {
         OcrOptions {
-            det_limit_side_len: self
-                .det_limit_side_len
-                .unwrap_or(current.det_limit_side_len),
+            det_limit_side_len: self.detection_limit().unwrap_or(current.det_limit_side_len),
             det_box_score_threshold: self
                 .det_box_score_threshold
                 .unwrap_or(current.det_box_score_threshold),
@@ -162,11 +169,11 @@ fn parse(xml: &str) -> Result<LegacyConfig, &'static str> {
         det_binary_threshold: parameter(section, "boxThresh")?,
         det_unclip_ratio: parameter(section, "unClipRatio")?,
     };
-    if config
-        .det_limit_side_len
-        .is_some_and(|side| !(1..=4000).contains(&side))
-    {
-        return Err("OCR2 边长必须在 1 到 4000 之间");
+    if config == LegacyConfig::default() {
+        return Err("OCR2 中没有可导入的检测参数");
+    }
+    if config.det_limit_side_len.is_some_and(|side| side > 99_999) {
+        return Err("旧版 OCR2 边长必须在 0 到 99999 之间");
     }
     config
         .apply_to(OcrOptions::default())
@@ -312,11 +319,40 @@ mod tests {
     }
 
     #[test]
+    fn legacy_side_limits_preserve_the_original_for_preview_and_cap_detection() {
+        for (side, expected) in [
+            (0, 4000),
+            (1, 1),
+            (3999, 3999),
+            (4000, 4000),
+            (4001, 4000),
+            (99999, 4000),
+        ] {
+            let xml = format!(
+                "<configuration><OCR2><add key='maxSideLen' value='{side}'/></OCR2></configuration>"
+            );
+            let config = parse(&xml).unwrap();
+            assert_eq!(config.det_limit_side_len, Some(side));
+            assert_eq!(
+                config.apply_to(OcrOptions::default()).det_limit_side_len,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_sections_without_supported_parameters() {
+        for entries in ["", "<add key='padding' value='50'/>"] {
+            let xml = format!("<configuration><OCR2>{entries}</OCR2></configuration>");
+            assert_eq!(parse(&xml), Err("OCR2 中没有可导入的检测参数"));
+        }
+    }
+
+    #[test]
     fn rejects_invalid_import_without_echoing_values() {
         for (key, value) in [
             ("maxSideLen", "-1"),
-            ("maxSideLen", "0"),
-            ("maxSideLen", "4001"),
+            ("maxSideLen", "100000"),
             ("maxSideLen", "1,024"),
             ("boxScoreThresh", "1.1"),
             ("boxScoreThresh", "1,1"),

@@ -1,6 +1,9 @@
-fn hotkey_setting(value: Option<&str>) -> Option<&str> {
+fn hotkey_setting(value: Option<&str>) -> Result<Option<&str>, &'static str> {
     let key = value.unwrap_or("Ctrl+Shift+F4").trim();
-    (!key.eq_ignore_ascii_case("disabled")).then_some(key)
+    if key.eq_ignore_ascii_case("esc") || key.eq_ignore_ascii_case("escape") {
+        return Err("Esc 用于取消截图，不能单独设为截图快捷键");
+    }
+    Ok((!key.eq_ignore_ascii_case("disabled")).then_some(key))
 }
 
 #[derive(Default)]
@@ -86,7 +89,7 @@ mod native {
     fn register_hotkey() -> Result<Option<RegisteredHotkey>, String> {
         let setting = std::env::var_os("TIANRUO_OCR_HOTKEY");
         let setting = setting.as_deref().map(|s| s.to_string_lossy());
-        let Some(name) = hotkey_setting(setting.as_deref()) else {
+        let Some(name) = hotkey_setting(setting.as_deref())? else {
             return Ok(None);
         };
         let key = name
@@ -195,10 +198,13 @@ mod tests {
 
     #[test]
     fn hotkey_defaults_and_explicit_disable() {
-        assert_eq!(hotkey_setting(None), Some("Ctrl+Shift+F4"));
-        assert_eq!(hotkey_setting(Some(" Disabled ")), None);
-        assert_eq!(hotkey_setting(Some(" Alt+F8 ")), Some("Alt+F8"));
-        assert_eq!(hotkey_setting(Some("")), Some(""));
+        assert_eq!(hotkey_setting(None), Ok(Some("Ctrl+Shift+F4")));
+        assert_eq!(hotkey_setting(Some(" Disabled ")), Ok(None));
+        assert_eq!(hotkey_setting(Some(" Alt+F8 ")), Ok(Some("Alt+F8")));
+        assert_eq!(hotkey_setting(Some("")), Ok(Some("")));
+        assert!(hotkey_setting(Some(" Esc ")).is_err());
+        assert!(hotkey_setting(Some("ESCAPE")).is_err());
+        assert_eq!(hotkey_setting(Some("Alt+Esc")), Ok(Some("Alt+Esc")));
     }
 
     #[test]

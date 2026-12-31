@@ -14,7 +14,9 @@ pub(super) fn detect(
 ) -> Result<Vec<[Point; 4]>, OcrError> {
     let width = image.width() as f32;
     let height = image.height() as f32;
-    let scale = (options.det_limit_side_len.min(4000) as f32 / width.max(height)).min(1.);
+    let scale = (options.det_limit_side_len.min(super::MAX_DETECTION_SIDE) as f32
+        / width.max(height))
+    .min(1.);
     let align = |side: f32| ((side * scale).floor() / 32.).round_ties_even().max(1.) as usize * 32;
     let w = align(width);
     let h = align(height);
@@ -201,19 +203,43 @@ fn suppress_duplicates(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
 }
 
 fn reading_order(boxes: &mut [Candidate]) {
-    boxes.sort_by_key(|b| (b.top, b.left));
+    if boxes.len() < 2 {
+        return;
+    }
+    // Measure row overlap perpendicular to the median text direction, not the screen.
+    let mut slopes: Vec<_> = boxes
+        .iter()
+        .filter_map(|b| {
+            let [a, b, ..] = b.points;
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            (dx > 0 && dy.abs() <= dx).then(|| f64::from(dy) / f64::from(dx))
+        })
+        .collect();
+    slopes.sort_unstable_by(f64::total_cmp);
+    let slope = slopes.get(slopes.len() / 2).copied().unwrap_or(0.);
+    let span = |b: &Candidate| {
+        if slope == 0. {
+            return (f64::from(b.top), f64::from(b.bottom));
+        }
+        let ys = b.points.map(|p| f64::from(p.y) - slope * f64::from(p.x));
+        (
+            ys.into_iter().fold(f64::INFINITY, f64::min),
+            ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    boxes.sort_by(|a, b| span(a).0.total_cmp(&span(b).0).then(a.left.cmp(&b.left)));
     let mut start = 0;
     while start < boxes.len() {
         // A tall heading must not bridge separate lines beside it.
-        let mut bottom = boxes[start].bottom;
-        let mut min_height = bottom - boxes[start].top;
+        let (top, mut bottom) = span(&boxes[start]);
+        let mut min_height = bottom - top;
         let mut end = start + 1;
         while end < boxes.len() {
-            let next = boxes[end];
-            bottom = bottom.min(next.bottom);
-            min_height = min_height.min(next.bottom - next.top);
-            let overlap = bottom - next.top;
-            if overlap <= 0 || i64::from(overlap) * 2 < i64::from(min_height) {
+            let (top, next_bottom) = span(&boxes[end]);
+            bottom = bottom.min(next_bottom);
+            min_height = min_height.min(next_bottom - top);
+            let overlap = bottom - top;
+            if overlap <= 0. || 2. * overlap < min_height {
                 break;
             }
             end += 1;
@@ -368,6 +394,27 @@ mod tests {
             suppress_duplicates(vec![line(0), line(5), line(0)]),
             [line(0), line(5)]
         );
+    }
+
+    #[test]
+    fn slanted_rows_keep_their_order_and_group_words_along_the_baseline() {
+        for slope in [-1, 1] {
+            let word = |x, y| {
+                let points = [(x, y), (x + 80, y), (x + 80, y + 10), (x, y + 10)];
+                Candidate::new(
+                    points.map(|(x, y)| Point {
+                        x: 50 + x - slope * y / 2,
+                        y: 100 + y + slope * x / 2,
+                    }),
+                    0.9,
+                )
+            };
+            let expected = [word(0, 0), word(90, 0), word(0, 20), word(90, 20)];
+            let mut boxes = expected;
+            boxes.reverse();
+            reading_order(&mut boxes);
+            assert_eq!(boxes, expected);
+        }
     }
 
     #[test]

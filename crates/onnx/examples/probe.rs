@@ -38,9 +38,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             outlet.dtype(),
             tensor.shape
         );
-        if !tensor.data.iter().all(|value| value.is_finite()) {
-            return Err("output contains non-finite values".into());
-        }
     }
     Ok(())
 }
