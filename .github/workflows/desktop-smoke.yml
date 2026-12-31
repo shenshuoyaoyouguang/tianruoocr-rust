@@ -10,7 +10,7 @@ name: Desktop acceptance (self-hosted Windows)
 #   - Single monitor at 100% display scaling; on other layouts the
 #     selection-drag step is reported as SKIP and multi-monitor/mixed DPI
 #     stays a manual check
-#   - Network access to the PaddleX BOS storage (or models already present in
+#   - Network access to GitHub releases for ONNX Runtime, and to PaddleX BOS (or models already present in
 #     %USERPROFILE%\.paddlex\official_models, in which case the download is skipped)
 #
 # Not covered here and still manual: tray menu interaction, IME behaviour,
@@ -62,9 +62,17 @@ jobs:
         shell: powershell
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Set ONNX Runtime 1.31 for tests and desktop smoke
+        shell: powershell
+        run: ./tools/ci/setup-onnxruntime.ps1
+
       - name: cargo test --workspace --locked (headless)
         shell: powershell
         run: cargo test --workspace --locked
+
+      - name: Benchmark argument and JSON tests
+        shell: powershell
+        run: cargo test -p tianruo-paddle-ocr --locked --features benchmark --example benchmark
 
       - name: cargo build --workspace --release --locked
         shell: powershell

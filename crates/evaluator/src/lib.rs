@@ -5,18 +5,18 @@ use std::collections::{BTreeMap, VecDeque};
 
 /// Character error rate over Unicode scalar values, including whitespace.
 pub fn cer(reference: &str, hypothesis: &str) -> Option<f64> {
-    error_rate(reference.chars(), hypothesis.chars())
+    edits(reference.chars(), hypothesis.chars()).rate()
 }
 
 /// Word error rate over tokens separated by Unicode whitespace.
 pub fn wer(reference: &str, hypothesis: &str) -> Option<f64> {
-    error_rate(reference.split_whitespace(), hypothesis.split_whitespace())
+    edits(reference.split_whitespace(), hypothesis.split_whitespace()).rate()
 }
 
 /// Each ASCII alphanumeric run is one token. Each other non-whitespace
 /// Unicode scalar, including a Han character or punctuation, is one token.
 pub fn mixed_token_error_rate(reference: &str, hypothesis: &str) -> Option<f64> {
-    error_rate(mixed_tokens(reference), mixed_tokens(hypothesis))
+    edits(mixed_tokens(reference), mixed_tokens(hypothesis)).rate()
 }
 
 fn mixed_tokens(mut text: &str) -> impl Iterator<Item = &str> {
@@ -33,30 +33,6 @@ fn mixed_tokens(mut text: &str) -> impl Iterator<Item = &str> {
         text = rest;
         Some(token)
     })
-}
-
-fn error_rate<T: Eq>(
-    reference: impl Iterator<Item = T>,
-    hypothesis: impl Iterator<Item = T>,
-) -> Option<f64> {
-    let reference: Vec<_> = reference.collect();
-    if reference.is_empty() {
-        return None;
-    }
-
-    // Keep one Levenshtein row, saving the diagonal before overwriting it.
-    let mut row: Vec<_> = (0..=reference.len()).collect();
-    for actual in hypothesis {
-        let mut diagonal = row[0];
-        row[0] += 1;
-        for (i, expected) in reference.iter().enumerate() {
-            let above = row[i + 1];
-            let substitution = diagonal + usize::from(expected != &actual);
-            row[i + 1] = substitution.min(above + 1).min(row[i] + 1);
-            diagonal = above;
-        }
-    }
-    Some(row[reference.len()] as f64 / reference.len() as f64)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -81,6 +57,7 @@ fn edits<T: Eq>(
     hypothesis: impl Iterator<Item = T>,
 ) -> EditCounts {
     let reference: Vec<_> = reference.collect();
+    // Keep one Levenshtein row, saving the diagonal before overwriting it.
     let mut row: Vec<_> = (0..=reference.len()).collect();
     for actual in hypothesis {
         let mut diagonal = row[0];

@@ -96,31 +96,33 @@ impl OcrResult {
 
 /// Join wrapped OCR lines, keeping sentence and paragraph boundaries.
 pub fn merge_lines(text: &str) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    let mut lines = text.split('\n').map(str::trim);
+    let mut previous = lines.next().unwrap_or_default();
     let mut merged = String::with_capacity(text.len());
-    let mut paragraph_break = false;
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() {
-            paragraph_break = !merged.is_empty();
-            continue;
-        }
-        if paragraph_break {
-            merged.push_str("\n\n");
-            paragraph_break = false;
-        } else if merged.ends_with(['.', '。', '!', '！', '?', '？']) {
+    merged.push_str(previous);
+    for line in lines {
+        if previous.is_empty()
+            || line.is_empty()
+            || previous.ends_with(['.', '。', '!', '！', '?', '？'])
+        {
             merged.push('\n');
-        } else if merged
+        } else if previous
             .strip_suffix('-')
             .is_some_and(|prefix| prefix.ends_with(|c: char| c.is_ascii_alphabetic()))
             && line.starts_with(|c: char| c.is_ascii_alphabetic())
         {
             merged.pop();
-        } else if merged.ends_with(',')
-            || (merged.ends_with(|c: char| c.is_ascii_alphanumeric())
+        } else if previous.ends_with(',')
+            || (previous.ends_with(|c: char| c.is_ascii_alphanumeric())
                 && line.starts_with(|c: char| c.is_ascii_alphanumeric()))
         {
             merged.push(' ');
         }
         merged.push_str(line);
+        previous = line;
     }
     merged
 }
@@ -176,7 +178,16 @@ mod tests {
     #[test]
     fn joins_wrapped_words_and_preserves_paragraphs() {
         for (input, expected) in [
-            ("中\r\n文。 \n下一行", "中文。\n下一行"),
+            ("", ""),
+            ("中\n文。 \n下一行", "中文。\n下一行"),
+            ("天\n若\n\n\nhello\nworld", "天若\n\n\nhello world"),
+            ("\nfirst\n\nlast\n", "\nfirst\n\nlast\n"),
+            ("Done.\nNext", "Done.\nNext"),
+            ("OK!\nNext", "OK!\nNext"),
+            ("123\n456", "123 456"),
+            ("Order\n123", "Order 123"),
+            ("-\nitem", "-item"),
+            ("甲-\n乙", "甲-乙"),
             ("hello\nworld,\nfriend.", "hello world, friend."),
             ("inter-\nnational\n\nnext", "international\n\nnext"),
             ("Rust 2024\nedition", "Rust 2024 edition"),
@@ -184,6 +195,7 @@ mod tests {
             (" \n", ""),
         ] {
             assert_eq!(merge_lines(input), expected);
+            assert_eq!(merge_lines(&input.replace('\n', "\r\n")), expected);
         }
     }
 

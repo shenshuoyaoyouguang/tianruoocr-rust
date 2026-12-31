@@ -1,7 +1,7 @@
 use std::{env, error::Error, ffi::OsString, fmt::Write, fs, path::Path, time::Instant};
-use tianruo_core::{Generation, ImageInput, OcrBackend, OcrRequest};
+use tianruo_core::{Generation, OcrBackend, OcrRequest};
 use tianruo_evaluator::latency_stats;
-use tianruo_paddle_ocr::{ModelSize, PaddleOcr};
+use tianruo_paddle_ocr::{ModelSize, PaddleOcr, read_image};
 
 fn json_string(value: &str) -> String {
     let mut quoted = String::from("\"");
@@ -113,13 +113,11 @@ fn benchmark_image(
     warmup: usize,
     runs: usize,
 ) -> Result<String, Box<dyn Error>> {
-    let rgb = image::open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .to_rgb8();
-    let (width, height) = rgb.dimensions();
+    let image = read_image(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (width, height) = (image.width(), image.height());
     let request = OcrRequest {
         generation: Generation(1),
-        image: ImageInput::from_rgb8(width, height, rgb.into_raw())?,
+        image,
         options: engine.options(),
     };
     let started = Instant::now();

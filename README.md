@@ -29,6 +29,8 @@ The desktop app accepts PNG/JPEG files by drag-and-drop, provides Windows screen
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small cargo run --release -p tianruo-desktop
 ```
 
+On Windows, the desktop, benchmark and tests require the x64 CPU ONNX Runtime (1.31 or newer). Set `ORT_DYLIB_PATH` to the full path of `onnxruntime.dll`, or place the DLL beside the executable. If it is missing or incompatible, replace it at that path and click **重试加载模型**. Both Windows workflows use [the same verified 1.31.0 download](tools/ci/setup-onnxruntime.ps1).
+
 ## Official-model regression
 
 Run the opt-in official-model test with the model files and fixture configured. Regular workspace tests skip it.
@@ -44,7 +46,8 @@ When `TIANRUO_TEXTLINE_ORIENTATION_MODEL` is set, the test also checks 180° tex
 ## Testing and CI
 
 - **Headless tests** (`cargo test --workspace --locked`): logic unit tests, `egui_kittest` UI tests that drive the real `eframe::App` (drop, edit, copy, error states, stale-result filtering), and capture selection/crop tests. These run on any machine without a display.
-- **Opt-in real-model tests** (`cargo test -p tianruo-desktop -- --ignored`): need `TIANRUO_PADDLE_MODELS`, `TIANRUO_OCR_MODEL` and `TIANRUO_OCR_FIXTURE`; the fixture default is `apps/desktop/tests/fixtures/ocr_sample.png` (synthetic text, no private screenshots).
+- **Opt-in desktop model tests** (`cargo test -p tianruo-desktop --locked -- --ignored`): ignore saved settings. Set `TIANRUO_PADDLE_MODELS` to the model root, `TIANRUO_OCR_MODEL` to `small`, and `TIANRUO_OCR_FIXTURE` to the absolute path of `apps/desktop/tests/fixtures/ocr_sample.png`.
+- **Benchmark tests** (`cargo test -p tianruo-paddle-ocr --locked --features benchmark --example benchmark`): check arguments and JSON output. The benchmark uses the desktop PNG/JPEG decoder before starting the timer.
 - **Model fetch**: `pwsh tools/ci/fetch-paddlex-models.ps1 [-Destination <dir>]` downloads the official PP-OCRv6 small ONNX detector/recognizer from PaddleX BOS, verifies pinned SHA-256 archives and installs the `PP-OCRv6_small_{det,rec}_onnx` layout. Weights are never committed.
 - **`.github/workflows/ci.yml`** (hosted `windows-latest`): fmt, clippy (`-D warnings`), headless tests, release build, plus a real-model job that runs the ignored tests and a benchmark smoke on the fixture.
 - **`.github/workflows/desktop-smoke.yml`** (self-hosted, `workflow_dispatch` / weekly): runs the whole suite on one persistent interactive Windows machine and then `tools/smoke/desktop-smoke.ps1`, which checks missing-model startup errors, model-ready state, drag-and-drop OCR, clipboard copy, `Ctrl+Shift+F4` overlay + Esc, drag-selection OCR alignment and close-to-tray through UI Automation. Runner labels: `self-hosted`, `windows`, `x64`, `tianruo-desktop`; it must run interactively (not as a service) on an unlocked desktop, single monitor at 100% scaling (other layouts report the selection step as SKIP). Tray menu clicks, IME behaviour and multi-monitor mixed-DPI capture remain manual checks.

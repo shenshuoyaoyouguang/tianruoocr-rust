@@ -263,7 +263,14 @@ function Start-App([string]$Path, [hashtable]$EnvVars, [string]$LogPrefix) {
         RedirectStandardOutput = ($LogPrefix + ".out.log")
         RedirectStandardError  = ($LogPrefix + ".err.log")
     }
-    return (Start-Process @params)
+    # The desktop reads settings.ini from APPDATA. Do not inherit the runner user's settings.
+    $oldAppData = $env:APPDATA
+    try {
+        $env:APPDATA = $settingsDir
+        return (Start-Process @params)
+    } finally {
+        $env:APPDATA = $oldAppData
+    }
 }
 
 function Stop-Quiet($Process) {
@@ -333,6 +340,7 @@ $dropExe = Join-Path $OutDir "bin\DropFile.exe"
 $targetExe = Join-Path $OutDir "bin\TargetWindow.exe"
 $scriptDir = Split-Path -Path $MyInvocation.MyCommand.Path -Parent
 
+$settingsDir = (New-Item -ItemType Directory -Path (Join-Path $OutDir ([Guid]::NewGuid().ToString('N')))).FullName
 $app = $null
 $target = $null
 $exitCode = 1
@@ -354,11 +362,14 @@ try {
         $app = Start-App $Exe @{ TIANRUO_PADDLE_MODELS = $missing; TIANRUO_OCR_MODEL = "small" } (Join-Path $OutDir "missing")
         $win = Get-AppWindow $app.Id 20000
         if ($null -eq $win) { throw ("main window not found within 20s; hasExited=" + $app.HasExited + "; stderr=" + (Get-Content -Raw -ErrorAction SilentlyContinue (Join-Path $OutDir "missing.err.log"))) }
-        $snap = Get-Snapshot $win
+        $res = Wait-Snapshot $win {
+            param($s)
+            $text = $s.Texts -join ' | '
+            $text -match '模型未加载' -and $text -match '初始化失败'
+        } 15000
+        $snap = $res.Snapshot
         Save-UiaDump $snap (Join-Path $OutDir "missing-uia.txt")
-        $joined = ($snap.Texts -join " | ")
-        if ($joined -notmatch "模型未加载") { throw ("UI is missing the '模型未加载' status; texts: " + $joined) }
-        if ($joined -notmatch "初始化失败") { throw ("UI is missing the '初始化失败' error; texts: " + $joined) }
+        if (-not $res.Matched) { throw ("engine never reported a load failure within 15s; texts: " + ($snap.Texts -join " | ")) }
         $captureEnabled = Find-Button $snap "截图识别"
         if ($null -eq $captureEnabled) { throw "capture button not found in UI tree" }
         if ($captureEnabled) { throw "capture button must be disabled when the model failed to load" }
@@ -561,6 +572,7 @@ try {
 } finally {
     Stop-Quiet $target
     Stop-Quiet $app
+    Remove-Item -LiteralPath $settingsDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Say ("passed={0} failed={1} skipped={2}" -f $script:Passed, $script:Failed, $script:Skipped)

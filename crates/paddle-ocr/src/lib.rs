@@ -1,5 +1,8 @@
 //! CPU PP-OCRv6 detection and recognition using PaddleX's official ONNX model folders.
 mod detect;
+mod image_load;
+
+pub use image_load::read_image;
 
 use image::{Rgb, RgbImage, imageops::interpolate_bilinear};
 use serde::Deserialize;

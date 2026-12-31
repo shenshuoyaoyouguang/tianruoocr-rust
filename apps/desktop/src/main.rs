@@ -1,5 +1,4 @@
 mod capture;
-mod copy_text;
 mod editor;
 mod image_load;
 mod legacy_config;
@@ -17,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tianruo_core::{Generation, ImageInput, OcrCompletion, OcrOptions, OcrRequest, OcrWorker};
-use tianruo_paddle_ocr::{ModelSize, PaddleOcr};
+use tianruo_paddle_ocr::{ModelSize, PaddleOcr, read_image};
 
 fn main() -> eframe::Result {
     let capture_available = if cfg!(windows) {
@@ -257,7 +256,7 @@ impl Desktop {
 
     fn decode_image(&mut self, path: &Path) {
         if self.loader.is_none() {
-            match image_load::Loader::spawn(image_load::read) {
+            match image_load::Loader::spawn(|path| read_image(path).map_err(|e| e.to_string())) {
                 Ok(loader) => self.loader = Some(loader),
                 Err(error) => {
                     self.pending = None;
@@ -481,7 +480,7 @@ impl eframe::App for Desktop {
                     .add_enabled(!self.text.is_empty(), egui::Button::new("合并复制"))
                     .clicked()
                 {
-                    ui.ctx().copy_text(copy_text::merge_lines(&self.text));
+                    ui.ctx().copy_text(tianruo_core::merge_lines(&self.text));
                 }
                 if ui
                     .add_enabled(!self.text.is_empty(), egui::Button::new("合并断行"))
@@ -670,6 +669,18 @@ mod tests {
             .collect()
     }
 
+    fn click_and_collect_copy(harness: &mut Harness<'_, Desktop>, label: &str) -> Vec<String> {
+        let button = harness.get_by_label(label);
+        assert!(!button.accesskit_node().is_disabled());
+        button.click();
+        let mut copied = Vec::new();
+        for _ in 0..6 {
+            harness.step();
+            copied.extend(copied_text(harness));
+        }
+        copied
+    }
+
     #[test]
     fn model_load_failure_shows_error_and_disables_actions() {
         let mut harness = harness_for(Desktop::from_engine(true, Err("模型文件缺失".into())));
@@ -743,15 +754,23 @@ mod tests {
         let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
         assert_eq!(editor.value().as_deref(), Some("第一行\n第二行"));
 
-        let copy = harness.get_by_label("复制全部");
-        assert!(!copy.accesskit_node().is_disabled());
-        copy.click();
-        let mut copied = Vec::new();
-        for _ in 0..6 {
-            harness.step();
-            copied.extend(copied_text(&harness));
-        }
+        let copied = click_and_collect_copy(&mut harness, "复制全部");
         assert_eq!(copied, ["第一行\n第二行"]);
+    }
+
+    #[test]
+    fn merged_copy_matches_editor_without_changing_the_original() {
+        let mut harness = harness_for(Desktop {
+            text: "123\n456".into(),
+            ..Default::default()
+        });
+        harness.run();
+        let copied = click_and_collect_copy(&mut harness, "合并复制");
+        assert_eq!(copied, ["123 456"]);
+        assert_eq!(harness.state().text, "123\n456");
+        harness.get_by_label("合并断行").click();
+        harness.run();
+        assert_eq!(harness.state().text, copied[0]);
     }
 
     #[test]
@@ -1297,18 +1316,24 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires official PP-OCRv6 model files and an OCR image fixture"]
-    fn recognize_dropped_fixture() {
-        let path = env::var_os("TIANRUO_OCR_FIXTURE")
-            .expect("set TIANRUO_OCR_FIXTURE to a PNG or JPEG image");
-        let mut app = Desktop::start(cfg!(windows));
+    fn fixture_app() -> Desktop {
+        let mut app = Desktop::default();
+        app.load_engine(Engine::load);
         await_engine(&mut app);
         assert!(
             matches!(app.engine, EngineState::Ready(_)),
             "{:?}",
             app.error
         );
+        app
+    }
+
+    #[test]
+    #[ignore = "requires official PP-OCRv6 model files and an OCR image fixture"]
+    fn recognize_dropped_fixture() {
+        let path = env::var_os("TIANRUO_OCR_FIXTURE")
+            .expect("set TIANRUO_OCR_FIXTURE to a PNG or JPEG image");
+        let mut app = fixture_app();
         let path = Path::new(&path);
         app.drop_image(path);
         app.drop_image(path);
@@ -1330,13 +1355,7 @@ mod tests {
     #[ignore = "requires official PP-OCRv6 small model files"]
     fn committed_fixture_matches_expected_text() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr_sample.png");
-        let mut app = Desktop::start(false);
-        await_engine(&mut app);
-        assert!(
-            matches!(app.engine, EngineState::Ready(_)),
-            "{:?}",
-            app.error
-        );
+        let mut app = fixture_app();
         app.drop_image(&fixture);
         await_decode(&mut app);
         assert_eq!(app.error, None);

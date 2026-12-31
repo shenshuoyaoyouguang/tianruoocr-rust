@@ -46,8 +46,10 @@ fn parameter<T: FromStr>(section: Node<'_, '_>, key: &str) -> Result<Option<T>, 
         return Err("OCR2 中的检测参数重复");
     }
     let value = entry.attribute("value").ok_or("OCR2 检测参数缺少值")?;
+    // WinForms used the user's decimal separator. Integer fields still reject decimals.
     value
         .trim()
+        .replacen(',', ".", 1)
         .parse()
         .map(Some)
         .map_err(|_| "OCR2 检测参数格式无效")
@@ -270,6 +272,19 @@ mod tests {
     }
 
     #[test]
+    fn accepts_decimal_commas_in_legacy_float_fields() {
+        let xml = "<configuration><OCR2>
+            <add key='boxScoreThresh' value='0,650'/>
+            <add key='boxThresh' value='0,3'/>
+            <add key='unClipRatio' value='1,5'/>
+            </OCR2></configuration>";
+        let config = parse(xml).unwrap();
+        assert_eq!(config.det_box_score_threshold, Some(0.65));
+        assert_eq!(config.det_binary_threshold, Some(0.3));
+        assert_eq!(config.det_unclip_ratio, Some(1.5));
+    }
+
+    #[test]
     fn missing_fields_keep_session_values() {
         let current = OcrOptions {
             det_limit_side_len: 1234,
@@ -302,7 +317,11 @@ mod tests {
             ("maxSideLen", "-1"),
             ("maxSideLen", "0"),
             ("maxSideLen", "4001"),
+            ("maxSideLen", "1,024"),
             ("boxScoreThresh", "1.1"),
+            ("boxScoreThresh", "1,1"),
+            ("boxThresh", "0,3.0"),
+            ("unClipRatio", "1,5,0"),
             ("boxThresh", "-0.1"),
             ("boxThresh", "NaN"),
             ("unClipRatio", "0"),

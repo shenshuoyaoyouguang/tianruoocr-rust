@@ -1,15 +1,42 @@
 //! CPU inference for single-input OCR models with float32 tensors.
 
 use ort::{
+    environment::Environment,
     session::Session,
     value::{Outlet, TensorElementType, TensorRef, ValueType},
 };
-use std::{path::Path, sync::LazyLock};
+use std::{path::Path, sync::Mutex};
 use tianruo_core::{OcrError, OcrStage};
 
-// ort permits one environment per process, shared by detection and recognition.
-static ENV: LazyLock<ort::Result<ort::environment::Environment>> =
-    LazyLock::new(|| ort::init().build());
+fn environment() -> Result<Environment, OcrError> {
+    // ort allows one environment per process. Cache only success so Retry can load a repaired DLL.
+    static ENV: Mutex<Option<Environment>> = Mutex::new(None);
+    let mut cached = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(env) = &*cached {
+        return Ok(env.clone());
+    }
+    #[cfg(windows)]
+    let builder = {
+        let path = std::env::var_os("ORT_DYLIB_PATH")
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| "onnxruntime.dll".into());
+        ort::init_from(path).map_err(|error| {
+            OcrError::at(
+                OcrStage::ModelLoad,
+                format_args!("ONNX Runtime 1.31+: {error}"),
+            )
+        })?
+    };
+    #[cfg(not(windows))]
+    let builder = ort::init();
+    let env = builder
+        .build()
+        .map_err(|error| OcrError::at(OcrStage::ModelLoad, error))?;
+    *cached = Some(env.clone());
+    Ok(env)
+}
 
 pub struct OnnxSession(Session);
 
@@ -94,8 +121,7 @@ impl OnnxSession {
                 format_args!("{}: {error}", path.display()),
             )
         };
-        let env = ENV.as_ref().map_err(|error| load_error(error))?;
-        let session = Session::builder(env)
+        let session = Session::builder(&environment()?)
             .map_err(|error| load_error(&error))?
             .with_intra_threads(intra_threads)
             .map_err(|error| load_error(&error))?
@@ -196,6 +222,44 @@ fn float_output<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_after_installing_missing_runtime() {
+        use std::{env, fs, process::Command};
+
+        // Other tests can initialize ort first. Run this one in a fresh process.
+        if let Some(source) = env::var_os("TIANRUO_TEST_RUNTIME_SOURCE") {
+            let Err(OcrError::Stage {
+                stage: OcrStage::ModelLoad,
+                message,
+            }) = environment()
+            else {
+                panic!("expected a missing runtime error");
+            };
+            assert!(message.contains("onnxruntime.dll"));
+            let mut dll = fs::File::create_new("onnxruntime.dll").unwrap();
+            std::io::copy(&mut fs::File::open(source).unwrap(), &mut dll).unwrap();
+            drop(dll);
+            environment().unwrap();
+            return;
+        }
+        let Some(source) = env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) else {
+            return; // The CI setup supplies the runtime to install.
+        };
+        let source = fs::canonicalize(source).unwrap();
+        let dir = env::temp_dir().join(format!("tianruo-ort-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::retry_after_installing_missing_runtime"])
+            .current_dir(&dir)
+            .env("TIANRUO_TEST_RUNTIME_SOURCE", source)
+            .env("ORT_DYLIB_PATH", dir.join("onnxruntime.dll"))
+            .status()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn checks_static_tensor_contracts_and_defers_dynamic_axes() {

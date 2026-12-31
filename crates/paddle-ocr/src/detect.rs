@@ -204,14 +204,16 @@ fn reading_order(boxes: &mut [Candidate]) {
     boxes.sort_by_key(|b| (b.top, b.left));
     let mut start = 0;
     while start < boxes.len() {
-        // Anchor the row to its first box to avoid chaining across adjacent lines.
-        let anchor = boxes[start];
+        // A tall heading must not bridge separate lines beside it.
+        let mut bottom = boxes[start].bottom;
+        let mut min_height = bottom - boxes[start].top;
         let mut end = start + 1;
         while end < boxes.len() {
             let next = boxes[end];
-            let overlap = anchor.bottom.min(next.bottom) - next.top;
-            let height = (anchor.bottom - anchor.top).min(next.bottom - next.top);
-            if i64::from(overlap) * 2 < i64::from(height) {
+            bottom = bottom.min(next.bottom);
+            min_height = min_height.min(next.bottom - next.top);
+            let overlap = bottom - next.top;
+            if overlap <= 0 || i64::from(overlap) * 2 < i64::from(min_height) {
                 break;
             }
             end += 1;
@@ -366,6 +368,28 @@ mod tests {
             suppress_duplicates(vec![line(0), line(5), line(0)]),
             [line(0), line(5)]
         );
+    }
+
+    #[test]
+    fn tall_heading_does_not_reorder_lines_beside_it() {
+        let title = rectangle(12, 3, 327, 124, 0.9);
+        let first = rectangle(547, 15, 142, 38, 0.9);
+        let second = rectangle(521, 64, 188, 36, 0.9);
+        let third = rectangle(494, 109, 154, 40, 0.9);
+        let mut boxes = [third, title, second, first];
+        reading_order(&mut boxes);
+        assert_eq!(boxes, [title, first, second, third]);
+    }
+
+    #[test]
+    fn row_requires_half_the_shortest_height_in_common() {
+        let right = rectangle(20, 0, 10, 10, 0.9);
+        for top in [4, 5, 6] {
+            let left = rectangle(0, top, 10, 10, 0.9);
+            let mut boxes = [right, left];
+            reading_order(&mut boxes);
+            assert_eq!(boxes[0], if top <= 5 { left } else { right });
+        }
     }
 
     #[test]
