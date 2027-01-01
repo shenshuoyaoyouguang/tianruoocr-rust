@@ -166,11 +166,12 @@ pub fn segmented(
                         *selected = index;
                         response.request_focus();
                     }
-                    if response.has_focus() {
-                        let next = ui.input(|input| {
-                            if input.key_pressed(egui::Key::ArrowRight) {
+                    if ui.is_enabled() && response.has_focus() && next_focus.is_none() {
+                        let next = ui.input_mut(|input| {
+                            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
                                 Some((index + 1) % 3)
-                            } else if input.key_pressed(egui::Key::ArrowLeft) {
+                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                            {
                                 Some((index + 2) % 3)
                             } else {
                                 None
@@ -186,7 +187,11 @@ pub fn segmented(
             });
         });
     if let Some(next) = next_focus {
-        ui.memory_mut(|memory| memory.request_focus(ids[next]));
+        ui.memory_mut(|memory| {
+            memory.request_focus(ids[next]);
+            // egui 已在帧开始记录方向；消费事件后仍须取消这次默认焦点移动。
+            memory.move_focus(egui::FocusDirection::None);
+        });
     }
     before != *selected
 }

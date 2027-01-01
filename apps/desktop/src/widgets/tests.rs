@@ -180,6 +180,122 @@ fn toggle_switch_and_segmented_mouse_and_keyboard() {
     assert_eq!(h.state().2, 1);
 }
 
+fn model_segments() -> [Segment<'static>; 3] {
+    [
+        Segment {
+            title: "轻量",
+            detail: "tiny",
+        },
+        Segment {
+            title: "均衡",
+            detail: "small",
+        },
+        Segment {
+            title: "精准",
+            detail: "medium",
+        },
+    ]
+}
+
+#[test]
+fn segmented_continuous_arrows_wrap_keep_focus_and_consume_keys() {
+    let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
+        |ui, state: &mut (usize, usize, usize)| {
+            theme::apply(ui.ctx());
+            secondary_button(ui, "前一个控件");
+            if segmented(ui, "模型档位", &mut state.0, model_segments()) {
+                state.1 += 1;
+            }
+            if ui.input(|input| {
+                input.key_pressed(egui::Key::ArrowLeft) || input.key_pressed(egui::Key::ArrowRight)
+            }) {
+                state.2 += 1;
+            }
+            secondary_button(ui, "后一个控件");
+        },
+        (2, 0, 0),
+    );
+    h.get_by_label("模型档位 精准 medium").focus();
+    h.run();
+    h.key_press(egui::Key::ArrowLeft);
+    h.run();
+    assert_eq!(h.state().0, 1);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run();
+    assert_eq!(h.state().0, 0, "连续两次左键应从第三项移到第一项");
+    assert!(h.get_by_label("模型档位 轻量 tiny").is_focused());
+    assert_eq!(h.state().1, 2, "每次按键只改变一次选中项");
+    assert_eq!(h.state().2, 0, "已处理的方向键不能传给后面的控件");
+
+    for (step, (key, selected, label)) in [
+        (egui::Key::ArrowLeft, 2, "模型档位 精准 medium"),
+        (egui::Key::ArrowRight, 0, "模型档位 轻量 tiny"),
+        (egui::Key::ArrowRight, 1, "模型档位 均衡 small"),
+        (egui::Key::ArrowRight, 2, "模型档位 精准 medium"),
+        (egui::Key::ArrowRight, 0, "模型档位 轻量 tiny"),
+        (egui::Key::ArrowLeft, 2, "模型档位 精准 medium"),
+        (egui::Key::ArrowLeft, 1, "模型档位 均衡 small"),
+        (egui::Key::ArrowLeft, 0, "模型档位 轻量 tiny"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.key_press(key);
+        h.run();
+        assert_eq!(h.state().0, selected);
+        assert!(h.get_by_label(label).is_focused(), "焦点应跟随选中项");
+        assert_eq!(
+            h.get_by_label(label).accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_eq!(h.state().1, step + 3, "组内一次按键只处理一次");
+        assert_eq!(h.state().2, 0);
+    }
+
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run();
+    assert!(h.get_by_label("前一个控件").is_focused());
+    h.get_by_label("模型档位 精准 medium").focus();
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run();
+    assert!(h.get_by_label("后一个控件").is_focused());
+    assert_eq!(h.state().0, 0, "Tab 不改变模型选择");
+}
+
+#[test]
+fn segmented_disabled_does_not_change_from_arrows_or_clicks() {
+    let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
+        |ui, state: &mut (usize, bool, usize)| {
+            theme::apply(ui.ctx());
+            ui.add_enabled_ui(state.1, |ui| {
+                if segmented(ui, "模型档位", &mut state.0, model_segments()) {
+                    state.2 += 1;
+                }
+            });
+        },
+        (1, true, 0),
+    );
+    h.get_by_label("模型档位 均衡 small").focus();
+    h.run();
+    h.state_mut().1 = false;
+    h.key_press(egui::Key::ArrowLeft);
+    h.run();
+    assert_eq!(h.state().0, 1);
+    h.key_press(egui::Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().0, 1);
+    assert!(
+        h.get_by_label("模型档位 精准 medium")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.get_by_label("模型档位 精准 medium").click();
+    h.run();
+    assert_eq!(h.state().0, 1);
+    assert_eq!(h.state().2, 0);
+}
+
 #[test]
 fn pills_all_states_compact_detail_and_kbd_are_accessible() {
     let mut h = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
