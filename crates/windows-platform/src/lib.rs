@@ -1,5 +1,8 @@
 use tianruo_core::{ImageInput, OcrError, Point};
 
+mod geometry;
+pub use geometry::logical_size;
+
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]

@@ -1,3 +1,63 @@
+//! 托盘菜单由纯模型生成；热键、显隐或状态变化时重建，图标由托盘库持有并恢复。
+
+#[derive(Debug, PartialEq)]
+struct MenuEntry {
+    id: &'static str,
+    label: String,
+    enabled: bool,
+}
+
+fn menu_model(status: &str, hotkey_label: Option<&str>, visible: bool) -> Vec<MenuEntry> {
+    let capture = hotkey_label.map_or_else(
+        || "截图识别（快捷键不可用）".into(),
+        |key| format!("截图识别（{key}）"),
+    );
+    vec![
+        MenuEntry {
+            id: "status",
+            label: format!("天若 OCR · {status}"),
+            enabled: false,
+        },
+        MenuEntry {
+            id: "capture",
+            label: capture,
+            enabled: true,
+        },
+        MenuEntry {
+            id: if visible { "hide" } else { "show" },
+            label: if visible {
+                "隐藏到托盘"
+            } else {
+                "显示主窗口"
+            }
+            .into(),
+            enabled: true,
+        },
+        MenuEntry {
+            id: "exit",
+            label: "退出".into(),
+            enabled: true,
+        },
+    ]
+}
+
+fn icon_size(dpi: u32) -> u32 {
+    [16u32, 20, 24, 32, 48]
+        .into_iter()
+        .min_by_key(|size| (size * 96).abs_diff(dpi.saturating_mul(16)))
+        .unwrap_or(16)
+}
+
+fn icon_bytes(size: u32) -> &'static [u8] {
+    match size {
+        20 => include_bytes!("../assets/tray/tray-20.png"),
+        24 => include_bytes!("../assets/tray/tray-24.png"),
+        32 => include_bytes!("../assets/tray/tray-32.png"),
+        48 => include_bytes!("../assets/tray/tray-48.png"),
+        _ => include_bytes!("../assets/tray/tray-16.png"),
+    }
+}
+
 fn hotkey_setting(value: Option<&str>) -> Result<Option<&str>, &'static str> {
     let key = value.unwrap_or("Ctrl+Shift+F4").trim();
     if key.eq_ignore_ascii_case("esc") || key.eq_ignore_ascii_case("escape") {
@@ -37,6 +97,7 @@ fn route(
             "exit" => return Some(Action::Exit),
             "show" => action = Some(Action::Show),
             "hide" => action = Some(Action::Hide),
+            "capture" if action.is_none() => action = Some(Action::Capture),
             _ => {}
         }
     }
@@ -45,7 +106,7 @@ fn route(
 
 #[cfg(windows)]
 mod native {
-    use super::{Action, Shortcut, hotkey_setting, route};
+    use super::{Action, Shortcut, hotkey_setting, icon_bytes, icon_size, menu_model, route};
     use crate::{Desktop, capture::Capture};
     use eframe::egui::{self, ViewportCommand};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -65,23 +126,42 @@ mod native {
         tray: Option<TrayIcon>,
         hotkey: Option<RegisteredHotkey>,
         shortcut: Shortcut,
+        status: String,
+        visible: bool,
+        icon_size: u32,
         exiting: bool,
         pub warnings: Vec<String>,
     }
 
-    fn tray() -> Result<TrayIcon, Box<dyn std::error::Error>> {
-        let image = image::load_from_memory(include_bytes!("../tray.png"))?.into_rgba8();
+    fn icon(size: u32) -> Result<Icon, Box<dyn std::error::Error>> {
+        let image = image::load_from_memory(icon_bytes(size))?.into_rgba8();
         let (width, height) = image.dimensions();
-        let icon = Icon::from_rgba(image.into_raw(), width, height)?;
-        let menu = Menu::with_items(&[
-            &MenuItem::with_id("show", "显示", true, None),
-            &MenuItem::with_id("hide", "隐藏", true, None),
-            &MenuItem::with_id("exit", "退出", true, None),
-        ])?;
+        Ok(Icon::from_rgba(image.into_raw(), width, height)?)
+    }
+
+    fn menu(
+        status: &str,
+        hotkey: Option<&str>,
+        visible: bool,
+    ) -> Result<Menu, tray_icon::menu::Error> {
+        let menu = Menu::new();
+        for entry in menu_model(status, hotkey, visible) {
+            menu.append(&MenuItem::with_id(
+                entry.id,
+                entry.label,
+                entry.enabled,
+                None,
+            ))?;
+        }
+        Ok(menu)
+    }
+
+    fn tray(size: u32) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+        // tray-icon 0.29 在 TaskbarCreated 后使用 set_icon 保存的当前图标重新注册。
         Ok(TrayIconBuilder::new()
-            .with_icon(icon)
-            .with_tooltip("天若 OCR")
-            .with_menu(Box::new(menu))
+            .with_icon(icon(size)?)
+            .with_tooltip("天若 OCR · 就绪")
+            .with_menu(Box::new(menu("就绪", None, true)?))
             .with_menu_on_left_click(false)
             .build()?)
     }
@@ -108,6 +188,49 @@ mod native {
     }
 
     impl Shell {
+        /// 引擎状态变化时更新托盘标题与悬浮提示；由桌面状态编排层调用。
+        #[allow(dead_code)] // T04B 接入状态变化调用。
+        pub fn set_status(&mut self, status: &str) {
+            if self.status != status {
+                self.status = status.to_owned();
+                self.refresh_menu();
+            }
+        }
+
+        fn refresh_menu(&mut self) {
+            if let Some(tray) = &self.tray {
+                match menu(
+                    &self.status,
+                    self.hotkey.as_ref().map(|key| key.name.as_str()),
+                    self.visible,
+                ) {
+                    Ok(menu) => tray.set_menu(Some(Box::new(menu))),
+                    Err(error) => self.warnings.push(format!("托盘菜单更新失败：{error}")),
+                }
+                if let Err(error) = tray.set_tooltip(Some(format!("天若 OCR · {}", self.status)))
+                {
+                    self.warnings.push(format!("托盘提示更新失败：{error}"));
+                }
+            }
+        }
+
+        fn refresh_icon(&mut self, dpi: u32) {
+            let size = icon_size(dpi);
+            if self.icon_size == size {
+                return;
+            }
+            let result = icon(size).and_then(|icon| {
+                if let Some(tray) = &self.tray {
+                    tray.set_icon(Some(icon))?;
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => self.icon_size = size,
+                Err(error) => self.warnings.push(format!("托盘图标更新失败：{error}")),
+            }
+        }
+
         pub fn capture_label(&self) -> String {
             match &self.hotkey {
                 Some(hotkey) => format!("截图识别 ({})", hotkey.name),
@@ -116,8 +239,13 @@ mod native {
         }
 
         pub fn start() -> Self {
-            let mut shell = Self::default();
-            match tray() {
+            let mut shell = Self {
+                status: "就绪".into(),
+                visible: true,
+                icon_size: 16,
+                ..Self::default()
+            };
+            match tray(16) {
                 Ok(icon) => shell.tray = Some(icon),
                 Err(error) => shell.warnings.push(format!("系统托盘不可用：{error}")),
             }
@@ -131,6 +259,7 @@ mod native {
                     Err(error) => self.warnings.push(error),
                 }
             }
+            self.refresh_menu();
         }
     }
 
@@ -142,6 +271,10 @@ mod native {
                 return;
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            let dpi = ctx.input(|input| {
+                (input.viewport().native_pixels_per_point.unwrap_or(1.0) * 96.0).round() as u32
+            });
+            shell.refresh_icon(dpi);
             let mut capture = false;
             if let Some(hotkey) = &shell.hotkey {
                 for event in GlobalHotKeyEvent::receiver().try_iter() {
@@ -171,6 +304,8 @@ mod native {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
                 Some(Action::Hide) => {
+                    shell.visible = false;
+                    shell.refresh_menu();
                     if close {
                         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                     }
@@ -178,13 +313,42 @@ mod native {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 }
                 Some(Action::Show) if matches!(self.capture, Capture::Idle) => {
+                    shell.visible = true;
+                    shell.refresh_menu();
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
-                Some(Action::Capture) => self.start_capture(ctx, frame),
+                Some(Action::Capture) if can_capture => {
+                    // 正常结束或取消截图后主窗口会恢复显示；托盘隐藏仍可覆盖此意图。
+                    shell.visible = true;
+                    shell.refresh_menu();
+                    self.start_capture(ctx, frame);
+                }
                 _ => {}
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn status_updates_reach_the_menu_model_without_a_tray() {
+            let mut shell = Shell::default();
+            shell.set_status("识别中…");
+            assert_eq!(
+                menu_model(&shell.status, None, true)[0].label,
+                "天若 OCR · 识别中…"
+            );
+            shell.set_status("模型未加载");
+            assert_eq!(
+                menu_model(&shell.status, None, false)[0].label,
+                "天若 OCR · 模型未加载"
+            );
+            shell.set_status("模型未加载");
+            assert!(shell.warnings.is_empty());
         }
     }
 }
@@ -192,9 +356,95 @@ mod native {
 #[cfg(windows)]
 pub use native::Shell;
 
+#[cfg(not(windows))]
+#[derive(Default)]
+#[allow(dead_code)] // 非 Windows 主程序没有托盘字段，保留契约入口供后续调用。
+pub struct Shell;
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+impl Shell {
+    /// 非 Windows 没有托盘，保留相同的状态更新入口。
+    pub fn set_status(&mut self, _status: &str) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_tracks_status_shortcut_and_visibility() {
+        for (status, hotkey, visible, title, capture, visibility) in [
+            (
+                "就绪",
+                Some("Ctrl+Shift+F4"),
+                true,
+                "天若 OCR · 就绪",
+                "截图识别（Ctrl+Shift+F4）",
+                "隐藏到托盘",
+            ),
+            (
+                "识别中…",
+                Some("Alt+F8"),
+                false,
+                "天若 OCR · 识别中…",
+                "截图识别（Alt+F8）",
+                "显示主窗口",
+            ),
+            (
+                "模型未加载",
+                None,
+                true,
+                "天若 OCR · 模型未加载",
+                "截图识别（快捷键不可用）",
+                "隐藏到托盘",
+            ),
+            (
+                "就绪",
+                None,
+                false,
+                "天若 OCR · 就绪",
+                "截图识别（快捷键不可用）",
+                "显示主窗口",
+            ),
+        ] {
+            let entries = menu_model(status, hotkey, visible);
+            assert_eq!(entries.len(), 4);
+            assert_eq!(entries[0].label, title);
+            assert!(!entries[0].enabled);
+            assert_eq!(entries[1].label, capture);
+            assert!(entries[1].enabled);
+            assert_eq!(entries[2].label, visibility);
+            assert_eq!(entries[3].id, "exit");
+            assert_eq!(route([entries[1].id], false, false), Some(Action::Capture));
+            assert_eq!(
+                route([entries[2].id], false, false),
+                Some(if visible { Action::Hide } else { Action::Show })
+            );
+        }
+    }
+
+    #[test]
+    fn tray_icon_matches_system_scaling() {
+        assert_eq!(icon_size(96), 16);
+        assert_eq!(icon_size(120), 20);
+        assert_eq!(icon_size(144), 24);
+        assert_eq!(icon_size(192), 32);
+        assert_eq!(icon_size(288), 48);
+        assert_eq!(icon_size(1000), 48);
+    }
+
+    #[test]
+    fn embedded_icons_have_matching_dimensions_and_transparent_corners() {
+        for size in [16, 20, 24, 32, 48] {
+            let image = image::load_from_memory(icon_bytes(size))
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(image.dimensions(), (size, size));
+            assert_eq!(image.get_pixel(0, 0)[3], 0);
+            assert!(image.pixels().any(|pixel| pixel.0 == [255, 255, 255, 255]));
+        }
+    }
 
     #[test]
     fn hotkey_defaults_and_explicit_disable() {
