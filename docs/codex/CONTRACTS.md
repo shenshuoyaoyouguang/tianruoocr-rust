@@ -202,3 +202,4 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | T04B 替换旧 EngineState 时，可在 windows() 的旧版参数 Apply 分支内最小适配新引擎存储访问与Ready守卫；保留T07B的校验、会话应用、反馈和Layer关闭语义，不改模态文件/布局。此项属于消除旧状态类型的必需接线，不扩大其它windows职责。热重载不得用非阻塞Drop等同等待旧推理退出，后台shutdown完成前不放行新worker推理 | 主代理、接口与OCR语义审计 | T04B、T07B、T09 |
 | 2027-01-01 | W3/W4 单一绘制位置：header只接PillModel并绘制唯一状态胶囊，feedback::area保留冻结签名但只绘制进度/Alert/取消，覆盖原“area含胶囊”的重复职责；两者来自同一FeedbackModel。窄屏复制全部按UI_DESIGN §6常驻第二行，其余合并/查找操作收更多，覆盖T03B任务中“四项全部收入更多”的简写；查找栏明确总高44优先 | 主代理、接口/设计审计 | T03B、T04B、T06B、T09 |
 | 2027-01-01 | T07B 删除旧Settings::ui及迁移启动load_report时，可同步删除仅供旧UI使用的egui导入、更新settings模块说明，并给仍保留兼容的load/read入口加带原因的dead_code标记；不改解析/校验/保存逻辑或原测试 | T07B申请、主代理批准 | T07B、T09 |
+| 2027-01-01 | T07B 可在main::start_capture入口加layer非None时直接返回的最小守卫，覆盖托盘/全局热键经该入口发起截图的路径，避免模态期间触发背景截图；不得修改shell实现或其它OCR请求语义，附无状态改变的直接测试 | T07B申请、主代理批准 | T07B、T04B、T09 |
