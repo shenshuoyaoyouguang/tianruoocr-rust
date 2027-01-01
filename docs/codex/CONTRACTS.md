@@ -131,6 +131,8 @@ impl OcrWorker {
 - 被取消请求不产生成功结果、不覆盖文本、不写历史、不弹错误；迟到结果仍按 generation 丢弃。
 - `Desktop::cancel_ocr(&mut self)`（T05 在 `main.rs` 实现）：对 `pending` 调 `worker.cancel(gen)`、清 `pending`；T04B 接按钮。
 
+运行库初始化补充（T05 原任务的最小追加）：`tianruo_onnx::initialize_runtime() -> Result<(), OcrError>` 仅调用现有、成功结果缓存的运行库初始化；`tianruo_paddle_ocr::initialize_runtime() -> Result<(), OcrError>` 转发该入口。两者不加载模型、不创建识别工作线程、不改变推理或取消语义。T04B 在模型文件校验后、模型加载前显式调用后者，并且只把该调用的错误转为 `EngineFailure::Runtime`；其余模型构建错误转为 `LoadFailed`，禁止按错误文字猜类别。只缓存成功、失败后可以重试的原规则保留；新增入口须有中文 rustdoc 和独立子进程验证。
+
 ### 2.6 `OcrMetrics`（T06A）
 
 ```rust
