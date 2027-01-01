@@ -1,0 +1,486 @@
+//! 480 点设置模态；主窗口不足 560 点时留出两侧 12 点，表单上下排列。
+//! 只编辑草稿并返回动作，Desktop 校验成功后才保存；标题、底栏固定，正文滚动。
+//! INTEGRATION(T03B/T04B)：入口由 Desktop 接线；简短保存反馈固定在底栏，完整错误留在正文。
+
+use crate::{
+    settings::{FieldError, Settings},
+    theme::*,
+    widgets,
+};
+use eframe::egui;
+use tianruo_paddle_ocr::ModelSize;
+use tianruo_translate::{TranslateProvider, TranslateTarget};
+
+/// 由 Desktop 处理的设置操作；恢复默认只替换草稿。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsModalAction {
+    Cancel,
+    Save,
+    Reset,
+    Import,
+    Browse,
+    TestTranslate,
+    ClearSecret,
+}
+
+/// 设置窗口的密钥草稿：输入值不进入 `Settings`，只写凭据管理器。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecretDraft {
+    /// 本次新输入的密钥；空串表示不修改已存值。
+    pub input: String,
+    /// 凭据管理器中是否已有密钥。
+    pub saved: bool,
+    /// 用户点击了「清除密钥」，保存后生效。
+    pub clear: bool,
+}
+
+/// 共用模态外壳；忽略遮罩点击，只接受关闭按钮或 Esc。
+pub(super) fn modal<A: Copy>(
+    ctx: &egui::Context,
+    id: &'static str,
+    title: &str,
+    cancel: A,
+    contents: impl FnOnce(&mut egui::Ui, bool, f32) -> Option<A>,
+) -> Option<A> {
+    let screen = ctx.content_rect();
+    let compact = screen.width() < 560.0;
+    let width = MODAL_WIDTH.min((screen.width() - SPACE_6).max(0.0));
+    let response = egui::Modal::new(egui::Id::unique(id))
+        .frame(
+            egui::Frame::new()
+                .inner_margin(egui::Margin::ZERO)
+                .outer_margin(egui::Margin::ZERO)
+                .fill(SURFACE)
+                .corner_radius(R_LG)
+                .shadow(SHADOW_DIALOG),
+        )
+        .backdrop_color(MODAL_DIM)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            let mut action = None;
+            padded(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(title)
+                            .text_style(style_dialog_title())
+                            .line_height(Some(DIALOG_TITLE_LINE_H)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::icon_button(ui, "×", "关闭").clicked() {
+                            action = Some(cancel);
+                        }
+                    });
+                });
+            });
+            ui.separator();
+            // 为标题、两行底栏及外侧留白预留高度。
+            let height = (screen.height() - SPACE_6 - BTN_MD - SPACE_8 * 2.0 - BTN_MD - SPACE_6)
+                .max(SPACE_6);
+            action.or_else(|| contents(ui, compact, height))
+        });
+    if response.is_top_modal
+        && !response.any_popup_open
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        Some(cancel)
+    } else {
+        response.inner
+    }
+}
+
+pub(super) fn padded<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(SPACE_5 as i8, SPACE_3 as i8))
+        .show(ui, contents)
+        .inner
+}
+
+pub(super) fn footer<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.separator();
+    egui::Frame::new()
+        .fill(N25)
+        .inner_margin(egui::Margin::symmetric(SPACE_5 as i8, SPACE_3 as i8))
+        .show(ui, contents)
+        .inner
+}
+
+/// 翻译相关状态就近显示在密钥行下方，避免滚动后看不到结果。
+pub(crate) fn is_translate_status(status: &str) -> bool {
+    status.starts_with("测试翻译")
+        || status.starts_with("翻译连接")
+        || status.starts_with("正在测试翻译")
+        || status.starts_with("保存设置后将清除已存密钥")
+}
+
+fn field_error(ui: &mut egui::Ui, errors: &[FieldError], field: &str) {
+    for error in errors.iter().filter(|error| error.field == field) {
+        ui.colored_label(DANGER_FG, &error.message);
+    }
+}
+
+fn row<R>(
+    ui: &mut egui::Ui,
+    compact: bool,
+    label: &str,
+    help: &str,
+    restart: bool,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    widgets::form_row_compact(ui, label, Some(help), restart, compact, contents)
+}
+
+/// 绘制草稿，不访问用户配置；字段错误由保存校验提供。
+pub fn show(
+    ctx: &egui::Context,
+    draft: &mut Settings,
+    saved: &Settings,
+    secret: &mut SecretDraft,
+    errors: &[FieldError],
+    status: Option<&str>,
+) -> Option<SettingsModalAction> {
+    use SettingsModalAction::*;
+    modal(
+        ctx,
+        "settings_modal",
+        "设置",
+        Cancel,
+        |ui, compact, height| {
+            let mut action = None;
+            egui::ScrollArea::vertical()
+                .id_salt("settings_body")
+                .auto_shrink([false, false])
+                .min_scrolled_height(SPACE_6)
+                .max_height(height)
+                .show(ui, |ui| {
+                    padded(ui, |ui| {
+                        if let Some(status) = status.filter(|status| {
+                            !status.starts_with("已保存") && !is_translate_status(status)
+                        }) {
+                            ui.label(status);
+                        }
+                        ui.label(egui::RichText::new("识别引擎").strong());
+                        row(
+                            ui,
+                            compact,
+                            "模型档位",
+                            match draft.model {
+                                ModelSize::Tiny => "体积更小，适合快速识别。",
+                                ModelSize::Small => "速度与准确率均衡，推荐日常使用。",
+                                ModelSize::Medium => "优先识别准确率，需要更多计算时间。",
+                            },
+                            true,
+                            |ui| {
+                                let mut selected = ModelSize::ALL
+                                    .iter()
+                                    .position(|size| *size == draft.model)
+                                    .unwrap_or(1);
+                                widgets::segmented(
+                                    ui,
+                                    "模型档位",
+                                    &mut selected,
+                                    [
+                                        widgets::Segment {
+                                            title: "轻量",
+                                            detail: "tiny",
+                                        },
+                                        widgets::Segment {
+                                            title: "均衡",
+                                            detail: "small",
+                                        },
+                                        widgets::Segment {
+                                            title: "精准",
+                                            detail: "medium",
+                                        },
+                                    ],
+                                );
+                                draft.model = ModelSize::ALL[selected];
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "模型目录",
+                            "留空使用程序旁的 models/；TIANRUO_PADDLE_MODELS 优先。",
+                            true,
+                            |ui| {
+                                let label = ui.label("模型目录");
+                                let input = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut draft.directory)
+                                            .desired_width(ui.available_width())
+                                            .hint_text("模型目录"),
+                                    )
+                                    .labelled_by(label.id);
+                                if input.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    action = Some(Save);
+                                }
+                                if widgets::secondary_button(ui, "浏览…").clicked() {
+                                    action = Some(Browse);
+                                }
+                                field_error(ui, errors, "directory");
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "CPU 线程数",
+                            "0 为自动；可设置 0–256。",
+                            true,
+                            |ui| {
+                                let mut value = draft.cpu_threads.min(i32::MAX as usize) as i32;
+                                widgets::number_input(ui, "CPU 线程数", &mut value, 0..=256);
+                                draft.cpu_threads = value as usize;
+                                field_error(ui, errors, "cpu_threads");
+                            },
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new("输出").strong());
+                        row(
+                            ui,
+                            compact,
+                            "自动复制",
+                            "识别成功后复制文字。",
+                            false,
+                            |ui| {
+                                widgets::switch(ui, "识别成功后自动复制", &mut draft.auto_copy);
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "追加换行",
+                            "自动复制时在末尾添加换行。",
+                            false,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    // 设计稿的从属项缩进 48 点，由间距令牌派生。
+                                    ui.add_space(SPACE_6 * 2.0 - ui.spacing().item_spacing.x);
+                                    ui.add_enabled_ui(draft.auto_copy, |ui| {
+                                        widgets::switch(
+                                            ui,
+                                            "自动复制时在末尾添加换行",
+                                            &mut draft.append_newline,
+                                        );
+                                    });
+                                });
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "合并断行",
+                            "识别完成后自动整理分行文字。",
+                            false,
+                            |ui| {
+                                widgets::switch(ui, "识别后自动合并断行", &mut draft.merge_lines);
+                            },
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new("翻译").strong());
+                        row(
+                            ui,
+                            compact,
+                            "翻译服务",
+                            "启用后文字会发送到所选服务；谷歌为免密钥的非官方接口，可能限流或变更。",
+                            false,
+                            |ui| {
+                                let mut selected = TranslateProvider::ALL
+                                    .iter()
+                                    .position(|provider| *provider == draft.translate_provider)
+                                    .unwrap_or(1);
+                                widgets::segmented(
+                                    ui,
+                                    "翻译服务",
+                                    &mut selected,
+                                    [
+                                        widgets::Segment {
+                                            title: "关闭",
+                                            detail: "off",
+                                        },
+                                        widgets::Segment {
+                                            title: "谷歌",
+                                            detail: "google",
+                                        },
+                                        widgets::Segment {
+                                            title: "百度",
+                                            detail: "baidu",
+                                        },
+                                    ],
+                                );
+                                draft.translate_provider = TranslateProvider::ALL[selected];
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "目标语言",
+                            "自动：中文翻成英文，其它语言翻成中文。",
+                            false,
+                            |ui| {
+                                let label = ui.label("翻译目标语言");
+                                egui::ComboBox::from_id_salt("translate_target")
+                                    .selected_text(draft.translate_target.label())
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        for target in TranslateTarget::ALL {
+                                            ui.selectable_value(
+                                                &mut draft.translate_target,
+                                                target,
+                                                format!(
+                                                    "{}（{}）",
+                                                    target.label(),
+                                                    target.as_str()
+                                                ),
+                                            );
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "AppID",
+                            "百度翻译开放平台应用的 AppID；谷歌翻译不需要填写。",
+                            false,
+                            |ui| {
+                                let label = ui.label("翻译 AppID");
+                                let input = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut draft.translate_app_id)
+                                            .desired_width(ui.available_width())
+                                            .hint_text("翻译 AppID"),
+                                    )
+                                    .labelled_by(label.id);
+                                if input.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    action = Some(Save);
+                                }
+                                field_error(ui, errors, "translate_app_id");
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "密钥",
+                            "百度翻译密钥，只保存在 Windows 凭据管理器；谷歌翻译不需要填写。",
+                            false,
+                            |ui| {
+                                let label = ui.label("翻译密钥");
+                                let hint = if secret.clear {
+                                    "保存后清除已存密钥"
+                                } else if secret.saved && secret.input.is_empty() {
+                                    "已保存，输入新密钥可覆盖"
+                                } else {
+                                    "翻译密钥"
+                                };
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut secret.input)
+                                        .password(true)
+                                        .desired_width(ui.available_width())
+                                        .hint_text(hint),
+                                )
+                                .labelled_by(label.id);
+                                ui.horizontal(|ui| {
+                                    if widgets::secondary_button(ui, "测试翻译").clicked() {
+                                        action = Some(TestTranslate);
+                                    }
+                                    let can_clear = secret.saved && !secret.clear;
+                                    if ui
+                                        .add_enabled_ui(can_clear, |ui| {
+                                            widgets::ghost_button(ui, "清除密钥")
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        action = Some(ClearSecret);
+                                    }
+                                });
+                                if let Some(status) =
+                                    status.filter(|status| is_translate_status(status))
+                                {
+                                    let color = if status.starts_with("测试翻译失败") {
+                                        DANGER_FG
+                                    } else if status.starts_with("翻译连接正常") {
+                                        SUCCESS_FG
+                                    } else {
+                                        TEXT_SECONDARY
+                                    };
+                                    ui.colored_label(color, status);
+                                }
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "隐私确认",
+                            "默认开启；取消勾选后翻译入口禁用。文字会发送至所选翻译服务。",
+                            false,
+                            |ui| {
+                                let target = match draft.translate_provider {
+                                    TranslateProvider::Google => "谷歌翻译",
+                                    TranslateProvider::Baidu => "百度翻译",
+                                    TranslateProvider::Off => "翻译服务",
+                                };
+                                widgets::switch(
+                                    ui,
+                                    &format!("我已知晓文字将发送至{target}"),
+                                    &mut draft.translate_consent,
+                                );
+                            },
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new("数据").strong());
+                        row(
+                            ui,
+                            compact,
+                            "历史保留条数",
+                            "1–1000 条，仅保留本次会话。",
+                            false,
+                            |ui| {
+                                let mut value = draft.history_limit.min(i32::MAX as usize) as i32;
+                                widgets::number_input(ui, "历史条数", &mut value, 1..=1000);
+                                draft.history_limit = value as usize;
+                                field_error(ui, errors, "history_limit");
+                            },
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new("高级").strong());
+                        if widgets::secondary_button(ui, "从旧版天若 OCR 导入检测参数…").clicked()
+                        {
+                            action = Some(Import);
+                        }
+                    })
+                });
+            footer(ui, |ui| {
+                // 仅将有界的短反馈放到底栏，长错误不能挤走下一行按钮。
+                let (color, message) = match status {
+                    Some(message) if message.starts_with("已保存") => (SUCCESS_FG, message),
+                    Some(message) if message.starts_with("保存设置失败：") => {
+                        (DANGER_FG, "保存失败，请查看上方原因")
+                    }
+                    _ if !errors.is_empty() => (DANGER_FG, "请检查标出的设置项"),
+                    _ if draft.dirty(saved) => (WARN_FG, "有未保存的修改"),
+                    _ => (TEXT_TERTIARY, "设置已与保存值同步"),
+                };
+                ui.colored_label(color, message);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::primary_button(ui, "保存设置").clicked() {
+                        action = Some(Save);
+                    }
+                    if widgets::secondary_button(ui, "取消").clicked() {
+                        action = Some(Cancel);
+                    }
+                    if widgets::ghost_button(ui, "恢复默认").clicked() {
+                        action = Some(Reset);
+                    }
+                });
+            });
+            action
+        },
+    )
+}

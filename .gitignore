@@ -1,2 +1,7 @@
 /target/
 __pycache__/
+/.worktrees/
+/.workbuddy/
+/docs/ui-design/_shots/
+*.onnx
+*.ort

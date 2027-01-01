@@ -1,5 +1,11 @@
-use crate::{Generation, OcrBackend, OcrError, OcrRequest, OcrResult, OcrStage};
+//! 单后台线程的最新请求队列，负责取消、进度过滤和结果隔离。
+use crate::{
+    Generation, OcrBackend, OcrCancellation, OcrControl, OcrError, OcrEvent, OcrRequest, OcrResult,
+    OcrStage,
+};
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -17,6 +23,8 @@ struct State {
     latest_generation: u64,
     completed: Option<OcrCompletion>,
     pending: Option<OcrRequest>,
+    active: Option<(Generation, OcrCancellation)>,
+    events: VecDeque<(Generation, OcrEvent)>,
     closed: bool,
 }
 
@@ -64,9 +72,56 @@ impl OcrWorker {
         }
         state.latest_generation = generation;
         state.completed = None;
+        state.events.clear();
         state.pending = Some(request);
         self.shared.ready.notify_one();
         Ok(())
+    }
+
+    /// 只取消匹配的排队或运行请求；命中后返回取消完成，迟到成功被丢弃。
+    pub fn cancel(&self, generation: Generation) -> bool {
+        let mut state = self.lock_state();
+        if state.closed {
+            return false;
+        }
+        let queued = state
+            .pending
+            .as_ref()
+            .is_some_and(|request| request.generation == generation);
+        let cancellation = state
+            .active
+            .as_ref()
+            .filter(|(active, cancellation)| *active == generation && !cancellation.is_cancelled())
+            .map(|(_, cancellation)| cancellation.clone());
+        if !queued && cancellation.is_none() {
+            return false;
+        }
+        if queued {
+            state.pending = None;
+        }
+        if state.latest_generation == generation.0 {
+            state.events.clear();
+        }
+        let Some(cancellation) = cancellation else {
+            if state.latest_generation == generation.0 {
+                state.completed = Some(OcrCompletion {
+                    generation,
+                    result: Err(OcrError::Cancelled),
+                });
+                self.shared.completed.notify_one();
+            }
+            return true;
+        };
+        // 与结果发布共用 state 锁；先设取消位，保证迟到成功无法穿过。
+        cancellation.0.cancelled.store(true, Ordering::Release);
+        drop(state);
+        cancellation.cancel();
+        true
+    }
+
+    /// 非阻塞读取当前 generation 的进度，最多缓存最近 64 条，避免 UI 积压。
+    pub fn try_recv_event(&self) -> Option<(Generation, OcrEvent)> {
+        self.lock_state().events.pop_front()
     }
 
     pub fn try_recv(&self) -> Result<OcrCompletion, TryRecvError> {
@@ -106,6 +161,7 @@ impl OcrWorker {
         state.closed = true;
         state.pending = None;
         state.completed = None;
+        state.events.clear();
         self.shared.completed.notify_all();
         self.shared.ready.notify_one();
     }
@@ -127,7 +183,7 @@ impl Drop for OcrWorker {
 
 fn run(mut backend: impl OcrBackend, shared: Arc<Shared>) {
     loop {
-        let request = {
+        let (request, cancellation) = {
             let mut state = shared
                 .state
                 .lock()
@@ -141,29 +197,56 @@ fn run(mut backend: impl OcrBackend, shared: Arc<Shared>) {
             if state.closed {
                 return;
             }
-            state.pending.take().expect("pending request checked")
+            let request = state.pending.take().expect("pending request checked");
+            let cancellation = OcrCancellation::default();
+            state.active = Some((request.generation, cancellation.clone()));
+            (request, cancellation)
         };
 
         let generation = request.generation.0;
+        let report = |event| {
+            let mut state = shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.closed
+                && state.latest_generation == generation
+                && !cancellation.is_cancelled()
+            {
+                if state.events.len() == 64 {
+                    state.events.pop_front();
+                }
+                state.events.push_back((request.generation, event));
+            }
+        };
+        let control = OcrControl::new(&cancellation, &report);
         let result = request.options.validate().and_then(|()| {
-            catch_unwind(AssertUnwindSafe(|| backend.recognize(&request)))
-                .unwrap_or_else(|_| Err(OcrError::at(OcrStage::Worker, "OCR backend panicked")))
-                .and_then(|result| {
-                    if result.generation.0 == generation {
-                        Ok(result)
-                    } else {
-                        Err(OcrError::at(
-                            OcrStage::Worker,
-                            "OCR backend returned a mismatched generation",
-                        ))
-                    }
-                })
+            catch_unwind(AssertUnwindSafe(|| {
+                backend.recognize_with(&request, &control)
+            }))
+            .unwrap_or_else(|_| Err(OcrError::at(OcrStage::Worker, "OCR backend panicked")))
+            .and_then(|result| {
+                if result.generation.0 == generation {
+                    Ok(result)
+                } else {
+                    Err(OcrError::at(
+                        OcrStage::Worker,
+                        "OCR backend returned a mismatched generation",
+                    ))
+                }
+            })
         });
 
         let mut state = shared
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active = None;
+        let result = if cancellation.is_cancelled() {
+            Err(OcrError::Cancelled)
+        } else {
+            result
+        };
         if !state.closed && state.latest_generation == generation {
             state.completed = Some(OcrCompletion {
                 generation: request.generation,
@@ -180,6 +263,147 @@ mod tests {
     use crate::{ImageInput, OcrOptions, PixelFormat};
     use std::sync::mpsc::{self, Receiver};
 
+    #[test]
+    fn running_cancel_completes_within_200ms_and_next_request_succeeds() {
+        struct Cancellable(mpsc::Sender<()>);
+        impl OcrBackend for Cancellable {
+            fn recognize(&mut self, _: &OcrRequest) -> Result<OcrResult, OcrError> {
+                unreachable!()
+            }
+            fn recognize_with(
+                &mut self,
+                request: &OcrRequest,
+                control: &crate::OcrControl<'_>,
+            ) -> Result<OcrResult, OcrError> {
+                control.report(crate::OcrEvent::Detecting);
+                if request.generation == Generation(1) {
+                    self.0.send(()).unwrap();
+                    while !control.is_cancelled() {
+                        thread::yield_now();
+                    }
+                    return Err(OcrError::Cancelled);
+                }
+                control.report(crate::OcrEvent::Recognizing { index: 1, total: 1 });
+                Ok(OcrResult {
+                    generation: request.generation,
+                    blocks: vec![],
+                    metrics: crate::OcrMetrics::default(),
+                })
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker = OcrWorker::spawn(Cancellable(tx)).unwrap();
+        worker.submit(request(1)).unwrap();
+        rx.recv_timeout(TIMEOUT).unwrap();
+        assert!(worker.cancel(Generation(1)));
+        assert_eq!(
+            worker
+                .recv_timeout(Duration::from_millis(200))
+                .unwrap()
+                .result,
+            Err(OcrError::Cancelled)
+        );
+        assert_eq!(worker.try_recv_event(), None);
+        worker.submit(request(2)).unwrap();
+        assert!(!worker.cancel(Generation(1)));
+        assert!(worker.recv_timeout(TIMEOUT).unwrap().result.is_ok());
+        assert_eq!(
+            worker.try_recv_event(),
+            Some((Generation(2), crate::OcrEvent::Detecting))
+        );
+        assert_eq!(
+            worker.try_recv_event(),
+            Some((
+                Generation(2),
+                crate::OcrEvent::Recognizing { index: 1, total: 1 }
+            ))
+        );
+        worker.shutdown().unwrap();
+    }
+
+    #[test]
+    fn queued_cancel_discards_work_and_drops_late_success() {
+        let (worker, started, release) = blocking_worker();
+        worker.submit(request(1)).unwrap();
+        assert_eq!(started.recv_timeout(TIMEOUT), Ok(1));
+        worker.submit(request(2)).unwrap();
+        assert!(worker.cancel(Generation(2)));
+        assert_eq!(
+            worker.recv_timeout(TIMEOUT).unwrap().result,
+            Err(OcrError::Cancelled)
+        );
+        assert!(!worker.cancel(Generation(2)));
+        release.send(Ok(())).unwrap();
+        worker.submit(request(3)).unwrap();
+        assert_eq!(started.recv_timeout(TIMEOUT), Ok(3));
+        assert!(worker.cancel(Generation(3)));
+        release.send(Ok(())).unwrap();
+        assert_eq!(
+            worker.recv_timeout(TIMEOUT).unwrap().result,
+            Err(OcrError::Cancelled)
+        );
+        assert_eq!(worker.try_recv_event(), None);
+        worker.shutdown().unwrap();
+    }
+
+    #[test]
+    fn stale_progress_is_discarded_and_old_cancel_keeps_new_progress() {
+        struct ProgressBackend(BlockingBackend);
+        impl OcrBackend for ProgressBackend {
+            fn recognize(&mut self, request: &OcrRequest) -> Result<OcrResult, OcrError> {
+                self.0.recognize(request)
+            }
+            fn recognize_with(
+                &mut self,
+                request: &OcrRequest,
+                control: &OcrControl<'_>,
+            ) -> Result<OcrResult, OcrError> {
+                let result = self.0.recognize(request);
+                control.report(OcrEvent::Detecting);
+                result
+            }
+        }
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let worker = OcrWorker::spawn(ProgressBackend(BlockingBackend {
+            started: started_tx,
+            release: release_rx,
+        }))
+        .unwrap();
+        worker.submit(request(1)).unwrap();
+        assert_eq!(started.recv_timeout(TIMEOUT), Ok(1));
+        worker.submit(request(2)).unwrap();
+        assert!(worker.cancel(Generation(1)));
+        release.send(Ok(())).unwrap();
+        assert_eq!(started.recv_timeout(TIMEOUT), Ok(2));
+        assert_eq!(worker.try_recv_event(), None);
+        release.send(Ok(())).unwrap();
+        assert!(worker.recv_timeout(TIMEOUT).unwrap().result.is_ok());
+        assert!(!worker.cancel(Generation(1)));
+        assert_eq!(
+            worker.try_recv_event(),
+            Some((Generation(2), OcrEvent::Detecting))
+        );
+        worker.shutdown().unwrap();
+    }
+
+    #[test]
+    fn cancel_same_generation_cancels_both_running_and_queued_work() {
+        let (worker, started, release) = blocking_worker();
+        worker.submit(request(1)).unwrap();
+        assert_eq!(started.recv_timeout(TIMEOUT), Ok(1));
+        worker.submit(request(1)).unwrap();
+        assert!(worker.cancel(Generation(1)));
+        let cancellation = worker.lock_state().active.as_ref().unwrap().1.clone();
+        assert!(cancellation.is_cancelled());
+        release.send(Ok(())).unwrap();
+        assert_eq!(
+            worker.recv_timeout(TIMEOUT).unwrap().result,
+            Err(OcrError::Cancelled)
+        );
+        worker.shutdown().unwrap();
+    }
+
     struct BlockingBackend {
         started: mpsc::Sender<u64>,
         release: Receiver<Result<(), OcrError>>,
@@ -192,6 +416,7 @@ mod tests {
             Ok(OcrResult {
                 generation: request.generation,
                 blocks: Vec::new(),
+                metrics: crate::OcrMetrics::default(),
             })
         }
     }
@@ -306,6 +531,7 @@ mod tests {
                 Ok(OcrResult {
                     generation,
                     blocks: Vec::new(),
+                    metrics: crate::OcrMetrics::default(),
                 })
             }
         }

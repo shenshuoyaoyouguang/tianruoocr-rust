@@ -47,6 +47,19 @@ jobs:
       - name: Python model and benchmark tooling tests
         run: python -m unittest discover -s tools
 
+      - name: Check offline ONNX dependency features (Linux target)
+        shell: pwsh
+        run: |
+          $tree = cargo tree -p tianruo-onnx -e features --target x86_64-unknown-linux-gnu --locked | Out-String
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $tree
+          if ($tree -match 'download-binaries|fetch-models|ureq|hmac-sha256|lzma-rust2') {
+            throw '非 Windows ONNX 依赖重新引入了构建期下载功能'
+          }
+          if ($tree -notmatch 'ort feature "load-dynamic"' -or $tree -notmatch 'ort feature "api-31"') {
+            throw '非 Windows ONNX 必须显式使用 load-dynamic 与 api-31'
+          }
+
       - name: cargo clippy (-D warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 

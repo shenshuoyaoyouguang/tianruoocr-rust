@@ -1,4 +1,8 @@
-use crate::Desktop;
+//! 原生文本编辑与查找栏；匹配背景和未找到描边使用主题令牌。
+use crate::{
+    Desktop, theme,
+    widgets::button::{ButtonKind, ButtonSize, button},
+};
 use eframe::egui::{
     self,
     text::{CCursor, CCursorRange},
@@ -38,6 +42,25 @@ impl Search {
         self.selected
     }
 
+    /// 非重叠匹配的序号和总数，与字符串替换的匹配规则相同。
+    fn count(&self, text: &str) -> (usize, usize) {
+        if self.query.is_empty() {
+            return (0, 0);
+        }
+        let selected = self
+            .selected
+            .map(|range| range.as_sorted_char_range().start.0);
+        let mut current = 1;
+        let mut total = 0;
+        for (byte, _) in text.match_indices(&self.query) {
+            total += 1;
+            if selected == Some(text[..byte].chars().count()) {
+                current = total;
+            }
+        }
+        if total == 0 { (0, 0) } else { (current, total) }
+    }
+
     fn next(&mut self, text: &str) -> Option<CCursorRange> {
         let start = self.selected.map_or(0, |range| {
             byte_index_from_char_index(text, range.as_sorted_char_range().end).0
@@ -51,17 +74,21 @@ impl Desktop {
         self.text = tianruo_core::merge_lines(&self.text);
         self.pending = None;
         self.search.reset();
+        self.invalidate_translation();
     }
 
     fn replace(&mut self, all: bool) -> Option<CCursorRange> {
-        let search = &mut self.search;
-        let selection = match search.selected {
-            Some(range) if !range.is_empty() && range.slice_str(&self.text) == search.query => {
+        let selection = match self.search.selected {
+            Some(range)
+                if !range.is_empty() && range.slice_str(&self.text) == self.search.query =>
+            {
                 range
             }
-            _ => search.next(&self.text)?,
+            _ => self.search.next(&self.text)?,
         };
         self.pending = None;
+        self.invalidate_translation();
+        let search = &mut self.search;
         if all {
             self.text = self.text.replace(&search.query, &search.replacement);
             search.reset();
@@ -78,46 +105,110 @@ impl Desktop {
     pub fn editor(&mut self, ui: &mut egui::Ui) {
         let mut selection = None;
         if self.search.open {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.search.query)
-                            .hint_text("查找")
-                            .desired_width(120.0),
-                    )
-                    .changed()
-                {
-                    self.search.reset();
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search.replacement)
-                        .hint_text("替换为")
-                        .desired_width(120.0),
-                );
-                ui.add_enabled_ui(!self.search.query.is_empty(), |ui| {
-                    if ui.button("查找下一处").clicked() {
-                        selection = self.search.next(&self.text);
-                    }
-                    if ui.button("替换").clicked() {
-                        selection = self.replace(false);
-                    }
-                    if ui.button("全部替换").clicked() {
-                        self.replace(true);
-                    }
+            egui::Frame::new()
+                .fill(theme::N25)
+                .inner_margin(egui::Margin::same(theme::SPACE_2 as i8))
+                .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = theme::BTN_SM;
+                    ui.horizontal_wrapped(|ui| {
+                        let not_found =
+                            !self.search.query.is_empty() && self.search.count(&self.text).1 == 0;
+                        let field_width = ((ui.available_width() - theme::SPACE_8) / 2.0)
+                            .min(theme::BTN_SM * 5.0);
+                        let query = ui
+                            .scope(|ui| {
+                                if not_found {
+                                    ui.visuals_mut().widgets.inactive.bg_stroke =
+                                        egui::Stroke::new(1.0, theme::WARN_FG);
+                                    ui.visuals_mut().widgets.hovered.bg_stroke =
+                                        egui::Stroke::new(1.0, theme::WARN_FG);
+                                    ui.visuals_mut().widgets.active.bg_stroke =
+                                        egui::Stroke::new(1.0, theme::WARN_FG);
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.search.query)
+                                        .hint_text("查找")
+                                        .desired_width(field_width),
+                                )
+                            })
+                            .inner;
+                        query.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "查找")
+                        });
+                        if query.changed() {
+                            self.search.reset();
+                        }
+                        let replacement = ui.add(
+                            egui::TextEdit::singleline(&mut self.search.replacement)
+                                .hint_text("替换为")
+                                .desired_width(field_width),
+                        );
+                        replacement.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::TextInput, true, "替换为")
+                        });
+                        let (current, total) = self.search.count(&self.text);
+                        if !self.search.query.is_empty() {
+                            if total == 0 {
+                                // 原生输入框在聚焦时会覆盖控件描边；警告始终描绘在输入框内侧。
+                                ui.painter().rect_stroke(
+                                    query.rect,
+                                    theme::R_SM,
+                                    egui::Stroke::new(1.0, theme::WARN_FG),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.colored_label(theme::WARN_FG, "未找到");
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(format!("{current} / {total}"))
+                                        .monospace()
+                                        .color(theme::TEXT_SECONDARY),
+                                );
+                            }
+                        }
+                        ui.add_enabled_ui(!self.search.query.is_empty(), |ui| {
+                            if button(ui, "查找下一处", ButtonKind::Ghost, ButtonSize::Sm).clicked()
+                            {
+                                selection = self.search.next(&self.text);
+                            }
+                            if button(ui, "替换", ButtonKind::Ghost, ButtonSize::Sm).clicked() {
+                                selection = self.replace(false);
+                            }
+                            if button(ui, "全部替换", ButtonKind::Ghost, ButtonSize::Sm).clicked()
+                            {
+                                self.replace(true);
+                            }
+                        });
+                    });
                 });
-                if self.search.not_found {
-                    ui.label("未找到匹配项");
-                }
-            });
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             let id = ui.make_persistent_id("ocr_text");
             if std::mem::take(&mut self.reset_editor) {
-                // A new OCR document must not inherit the previous selection or undo stack.
+                // 新识别文档不继承旧文档的选区和撤销记录。
                 egui::TextEdit::store_state(ui.ctx(), id, Default::default());
             }
+            let query = if self.search.open {
+                self.search.query.clone()
+            } else {
+                String::new()
+            };
+            let selected = self.search.selected;
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                ui.fonts_mut(|fonts| {
+                    fonts.layout_job(highlighted_text(
+                        ui,
+                        text.as_str(),
+                        &query,
+                        selected,
+                        wrap_width,
+                    ))
+                })
+            };
             let mut output = egui::TextEdit::multiline(&mut self.text)
                 .id(id)
+                .font(theme::style_editor())
+                .layouter(&mut layouter)
+                .frame(egui::Frame::NONE)
                 .hint_text("在此粘贴或编辑文字")
                 .desired_width(f32::INFINITY)
                 .min_size(ui.available_size())
@@ -125,6 +216,7 @@ impl Desktop {
             if output.response.changed() {
                 self.pending = None;
                 self.search.reset();
+                self.invalidate_translation();
             } else if let Some(range) = selection {
                 output.state.cursor.set_char_range(Some(range));
                 output.state.store(ui.ctx(), output.response.id);
@@ -139,6 +231,51 @@ impl Desktop {
             }
         });
     }
+}
+
+/// 按 UTF-8 字节范围构建匹配背景，选区和输入仍交给原生 TextEdit。
+fn highlighted_text(
+    ui: &egui::Ui,
+    text: &str,
+    query: &str,
+    selected: Option<CCursorRange>,
+    wrap_width: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let normal = egui::TextFormat {
+        font_id: theme::style_editor().resolve(ui.style()),
+        color: theme::TEXT_PRIMARY,
+        line_height: Some(theme::EDITOR_LINE_H),
+        ..Default::default()
+    };
+    let mut offset = 0;
+    if !query.is_empty() {
+        for (start, matched) in text.match_indices(query) {
+            job.append(&text[offset..start], 0.0, normal.clone());
+            let end = start + matched.len();
+            let is_current = selected.is_some_and(|range| {
+                let range = range.as_sorted_char_range();
+                range.start.0 == text[..start].chars().count()
+                    && range.end.0 == text[..end].chars().count()
+            });
+            job.append(
+                matched,
+                0.0,
+                egui::TextFormat {
+                    background: if is_current {
+                        theme::MATCH_CURRENT_BG
+                    } else {
+                        theme::MATCH_BG
+                    },
+                    ..normal.clone()
+                },
+            );
+            offset = end;
+        }
+    }
+    job.append(&text[offset..], 0.0, normal);
+    job
 }
 
 #[cfg(test)]
@@ -208,5 +345,52 @@ mod tests {
         app.merge_text();
         assert_eq!(app.text, "天若");
         assert_eq!(app.pending, None);
+    }
+
+    #[test]
+    fn match_count_and_highlight_follow_unicode_selection() {
+        let mut search = Search {
+            query: "天😀".into(),
+            ..Default::default()
+        };
+        let text = "若天😀中天😀";
+        assert_eq!(search.count(text), (1, 2));
+        search.next(text);
+        search.next(text);
+        assert_eq!(search.count(text), (2, 2));
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            theme::apply(ui.ctx());
+            ui.set_style(ui.ctx().global_style());
+            let job = highlighted_text(ui, text, &search.query, search.selected, 400.0);
+            let colors: Vec<_> = job
+                .sections
+                .iter()
+                .filter_map(|section| {
+                    (section.format.background != egui::Color32::TRANSPARENT)
+                        .then_some(section.format.background)
+                })
+                .collect();
+            assert_eq!(colors, [theme::MATCH_BG, theme::MATCH_CURRENT_BG]);
+            assert_eq!(job.text, text);
+            assert!(
+                job.sections
+                    .iter()
+                    .all(|section| section.format.line_height == Some(theme::EDITOR_LINE_H))
+            );
+            let plain = highlighted_text(ui, text, "", search.selected, 400.0);
+            assert!(
+                plain
+                    .sections
+                    .iter()
+                    .all(|section| section.format.background == egui::Color32::TRANSPARENT)
+            );
+        })
+        .textures_delta
+        .clear();
+        search.query = "不存在".into();
+        assert_eq!(search.count(text), (0, 0));
+        search.query.clear();
+        assert_eq!(search.count(text), (0, 0));
     }
 }
