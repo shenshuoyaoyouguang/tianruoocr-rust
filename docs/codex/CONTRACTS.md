@@ -95,7 +95,7 @@ pub fn logical_size(px_w: u32, px_h: u32, dpi: u32) -> (u32, u32); // round(px*9
 ### 2.4 `state.rs`（T04A，纯逻辑，不依赖 egui）
 
 ```rust
-pub enum EngineFailure { ModelMissing { root: PathBuf, missing: Vec<PathBuf> }, Runtime { detail: String }, LoadFailed { detail: String } }
+pub enum EngineFailure { ModelMissing { root: PathBuf, missing: Vec<PathBuf> }, Runtime { detail: String }, LoadFailed { detail: String }, WorkerStopped { detail: String } }
 pub enum EnginePhase { Loading, Reloading, Ready, Failed(EngineFailure) }
 pub enum OutcomeKind { Success, Empty, Failure, Cancelled }
 pub enum Layer { None, Settings, Import }               // 互斥；打开其一关闭另一；Esc/取消 → None
@@ -108,6 +108,7 @@ pub struct FeedbackModel { pub pill: PillModel, pub alerts: Vec<AlertModel>, pub
 ```
 
 - 必须提供纯函数把「引擎阶段 + 识别中/读图中 + 最近错误/空结果 + 警告列表」映射为 `FeedbackModel`（函数名自定，rustdoc 写明），以及 `EnginePhase`/`Layer` 的合法转换函数与 `OutcomeKind::from_completion` 类判定。**所有状态转换都有单测**；文案常量集中定义（便于 T04B 渲染与测试断言）。
+- `EnginePhase::worker_stopped(detail: impl Display) -> bool` 为当前就绪工作线程停止的专用事件：只接受 `Ready` 并转为 `Failed(WorkerStopped { detail })`，其它阶段返回 false 且不修改。通用加载转换矩阵继续拒绝 `Ready → Failed`，调用方不得用虚构 `Reloading` 中转或忽略返回值。停止 Alert 标题为「识别线程已停止」，保留详情和已有文本说明，提供重试加载，不伪装成模型缺失或初始化失败。
 
 ### 2.5 取消与进度契约（T05）
 
@@ -203,3 +204,4 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | W3/W4 单一绘制位置：header只接PillModel并绘制唯一状态胶囊，feedback::area保留冻结签名但只绘制进度/Alert/取消，覆盖原“area含胶囊”的重复职责；两者来自同一FeedbackModel。窄屏复制全部按UI_DESIGN §6常驻第二行，其余合并/查找操作收更多，覆盖T03B任务中“四项全部收入更多”的简写；查找栏明确总高44优先 | 主代理、接口/设计审计 | T03B、T04B、T06B、T09 |
 | 2027-01-01 | T07B 删除旧Settings::ui及迁移启动load_report时，可同步删除仅供旧UI使用的egui导入、更新settings模块说明，并给仍保留兼容的load/read入口加带原因的dead_code标记；不改解析/校验/保存逻辑或原测试 | T07B申请、主代理批准 | T07B、T09 |
 | 2027-01-01 | T07B 可在main::start_capture入口加layer非None时直接返回的最小守卫，覆盖托盘/全局热键经该入口发起截图的路径，避免模态期间触发背景截图；不得修改shell实现或其它OCR请求语义，附无状态改变的直接测试 | T07B申请、主代理批准 | T07B、T04B、T09 |
+| 2027-01-01 | W4线程断开接线发现通用加载矩阵明确禁止Ready→Failed，新增EngineFailure::WorkerStopped及EnginePhase::worker_stopped专用领域事件；原16格转换矩阵与断言保持不变。T04A原任务代理只补状态模块与内联测试，T04B消费专用事件并核实返回值；现有worker.try_recv的Disconnected不等同探测所有线程异常退出，报告不得扩大保证 | 主代理、接口/OCR语义审计 | T04A、T04B、T09 |
