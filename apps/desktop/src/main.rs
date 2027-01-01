@@ -1237,15 +1237,48 @@ mod tests {
             let capture = harness.get_by_label(capture_button_label()).rect();
             assert_eq!(capture.height(), theme::BTN_LG);
             assert_eq!(capture.top(), theme::HEADER_H + (theme::SPACE_5 / 2.0));
-            for label in [capture_button_label(), "更多操作", "历史", "设置"] {
+            for label in [
+                capture_button_label(),
+                "选择图片…",
+                "复制全部",
+                "文字工具",
+                "历史",
+                "设置",
+            ] {
                 let rect = harness.get_by_label(label).rect();
                 assert!(
                     rect.left() >= 0.0 && rect.right() <= width,
                     "{width}: {label} {rect:?}"
                 );
             }
-            if width >= 720.0 {
-                for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
+            let labels = [
+                capture_button_label(),
+                "选择图片…",
+                "复制全部",
+                "文字工具",
+                "历史",
+                "设置",
+            ];
+            for (index, label) in labels.iter().enumerate() {
+                let rect = harness.get_by_label(label).rect();
+                for other in &labels[index + 1..] {
+                    assert!(
+                        !rect.intersects(harness.get_by_label(other).rect()),
+                        "{width}: {label} 与 {other} 重叠"
+                    );
+                }
+            }
+            assert_eq!(
+                harness.get_by_label("设置").rect().right(),
+                width - theme::SPACE_4
+            );
+            assert!(
+                harness.get_by_label("历史").rect().right()
+                    < harness.get_by_label("设置").rect().left()
+            );
+            if width >= 560.0 {
+                for label in ["选择图片…", "复制全部", "文字工具", "历史", "设置"]
+                {
                     let rect = harness.get_by_label(label).rect();
                     assert!(
                         rect.right() <= width && rect.center().y == capture.center().y,
@@ -1253,30 +1286,26 @@ mod tests {
                     );
                 }
             } else {
-                for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
-                    if width < 560.0 && label == "复制全部" {
-                        let copy = harness.get_by_label(label);
-                        assert!(!copy.accesskit_node().is_disabled());
-                        assert!(copy.rect().top() > capture.bottom());
-                        continue;
-                    }
-                    assert!(harness.query_by_label(label).is_none());
-                }
-                harness.get_by_label("更多操作").click();
-                harness.run();
-                for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
-                    harness.get_by_label(label);
-                }
-                harness.get_by_label("查找替换").click();
-                harness.run();
-                assert!(harness.state().search.open);
-                if width < 560.0 {
-                    assert_eq!(
-                        click_and_collect_copy(&mut harness, "复制全部"),
-                        ["测试结果"]
-                    );
-                }
+                let copy = harness.get_by_label("复制全部");
+                assert!(!copy.accesskit_node().is_disabled());
+                assert_eq!(copy.rect().center().y, capture.center().y);
+                assert!(harness.get_by_label("文字工具").rect().top() > capture.bottom());
             }
+            for label in ["合并复制", "合并断行", "查找替换"] {
+                assert!(harness.query_by_label(label).is_none());
+            }
+            harness.get_by_label("文字工具").click();
+            harness.run();
+            for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
+                harness.get_by_label(label);
+            }
+            harness.get_by_label("查找替换").click();
+            harness.run();
+            assert!(harness.state().search.open);
+            assert_eq!(
+                click_and_collect_copy(&mut harness, "复制全部"),
+                ["测试结果"]
+            );
         }
     }
 
@@ -1294,7 +1323,15 @@ mod tests {
             .map(|node| node.rect())
             .collect();
         assert_eq!(captures.len(), 2);
-        let pick = harness.get_by_label("选择图片…");
+        let picks: Vec<_> = harness.get_all_by_label("选择图片…").collect();
+        assert_eq!(picks.len(), 2);
+        let toolbar_pick = &picks[0];
+        assert!(toolbar_pick.rect().bottom() <= captures[0].bottom());
+        assert_eq!(
+            toolbar_pick.accesskit_node().is_disabled(),
+            !tianruo_windows_platform::FILE_DIALOG_SUPPORTED
+        );
+        let pick = &picks[1];
         assert_eq!(
             pick.accesskit_node().is_disabled(),
             !tianruo_windows_platform::FILE_DIALOG_SUPPORTED
@@ -1571,6 +1608,8 @@ mod tests {
             ..Default::default()
         });
         harness.run();
+        harness.get_by_label("文字工具").click();
+        harness.run();
         harness.get_by_label("查找替换").click();
         harness.run();
         harness
@@ -1660,9 +1699,13 @@ mod tests {
             ..Default::default()
         });
         harness.run();
+        harness.get_by_label("文字工具").click();
+        harness.run();
         let copied = click_and_collect_copy(&mut harness, "合并复制");
         assert_eq!(copied, ["123 456"]);
         assert_eq!(harness.state().text, "123\n456");
+        harness.get_by_label("文字工具").click();
+        harness.run();
         harness.get_by_label("合并断行").click();
         harness.run();
         assert_eq!(harness.state().text, copied[0]);
@@ -2074,10 +2117,6 @@ mod tests {
             } else {
                 assert_eq!(editor_after, editor_before);
                 assert!(editor_after.intersects(drawer));
-                if width == 600.0 {
-                    h.get_by_label("更多操作").click();
-                    h.run();
-                }
                 h.get_by_label("复制全部");
             }
             h.key_press(egui::Key::Escape);
@@ -2702,7 +2741,8 @@ mod tests {
             for _ in 0..20 {
                 harness.key_press_modifiers(modifiers, egui::Key::Tab);
                 harness.run();
-                for label in ["复制全部", "合并复制", "历史", "设置", "查找替换"] {
+                for label in ["复制全部", "选择图片…", "历史", "设置", "文字工具"]
+                {
                     let nodes: Vec<_> = harness.get_all_by_label(label).collect();
                     assert!(!nodes.is_empty(), "背景操作仍应存在：{label}");
                     for node in nodes {
@@ -3205,6 +3245,8 @@ mod tests {
         harness.run();
         assert_eq!(click_and_collect_copy(&mut harness, "复制全部"), ["天\n若"]);
         harness.get_by_label("已复制 3 个字符");
+        harness.get_by_label("文字工具").click();
+        harness.run();
         assert_eq!(click_and_collect_copy(&mut harness, "合并复制"), ["天若"]);
         harness.get_by_label("已复制 2 个字符");
         harness.state_mut().show_history = true;

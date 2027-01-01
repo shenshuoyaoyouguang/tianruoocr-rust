@@ -249,11 +249,7 @@ fn icon_accessibility_names_remain_queryable_across_breakpoints_and_layers() {
         });
         h.set_size(egui::vec2(width, 520.0));
         h.run();
-        let labels: &[&str] = if width < 720.0 {
-            &["历史", "设置", "更多操作"]
-        } else {
-            &["历史", "设置"]
-        };
+        let labels: &[&str] = &["历史", "设置", "文字工具"];
         for label in labels {
             let node = h.get_by_label(label);
             assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::Button);
@@ -291,6 +287,8 @@ fn contract_labels_remain_queryable_across_search_history_and_modal_states() {
     app.text = "契约正文".into();
     app.history = history_entries(&["历史正文"]);
     let mut h = harness_for(app);
+    h.run();
+    h.get_by_label("文字工具").click();
     h.run();
     for label in [
         capture_button_label(),

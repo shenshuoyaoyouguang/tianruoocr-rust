@@ -1,10 +1,6 @@
 //! 编辑卡片、空状态和不拦截鼠标的拖拽悬停提示。
 use super::action_bar::{Action, Breakpoint, capture_button};
-use crate::{
-    Desktop,
-    theme::*,
-    widgets::{button::secondary_button, kbd::kbd},
-};
+use crate::{Desktop, theme::*, widgets::button::secondary_button};
 use eframe::egui::{self, Ui};
 
 /// 卡片包裹原生编辑器；文本统计遵循 OcrMetrics 的 chars/lines 定义。
@@ -83,8 +79,11 @@ fn empty_state(
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
-                kbd(ui, "Ctrl+Shift+F4");
-                if ui.link("在此粘贴或编辑文字").clicked() {
+                if ui
+                    .link("在此粘贴或编辑文字")
+                    .on_hover_text("截图快捷键：Ctrl+Shift+F4")
+                    .clicked()
+                {
                     *editor_open = true;
                     ui.ctx().request_repaint();
                 }
@@ -166,6 +165,27 @@ pub fn hover_overlay(parent: &mut Ui, hovering_files: bool) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn empty_state_keeps_actions_without_persistent_shortcut() {
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_theme(egui::Theme::Light)
+            .build_ui_state(
+                |ui, editor_open| {
+                    crate::theme::apply(ui.ctx());
+                    empty_state(ui, Breakpoint::Wide, true, editor_open);
+                },
+                false,
+            );
+        harness.run();
+        harness.get_by_label("在此粘贴或编辑文字");
+        harness.get_by_label("选择图片…");
+        assert!(harness.query_by_label("Ctrl+Shift+F4").is_none());
+        harness.get_by_label("在此粘贴或编辑文字").click();
+        harness.run();
+        assert!(*harness.state());
+    }
 
     #[test]
     fn hover_overlay_exposes_visible_prompt() {
