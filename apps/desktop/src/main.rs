@@ -35,14 +35,19 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_drag_and_drop(true)
-            .with_inner_size([620.0, 420.0])
-            .with_min_inner_size([340.0, 200.0]),
+            // 尺寸为逻辑点，egui 会按 pixels_per_point 放大，无需手工乘 DPI。
+            .with_inner_size(theme::WINDOW_DEFAULT)
+            .with_min_inner_size(theme::WINDOW_MIN),
         ..Default::default()
     };
     eframe::run_native(
         "天若 OCR",
         options,
-        Box::new(move |_| Ok(Box::new(Desktop::start(capture_available)))),
+        Box::new(move |cc| {
+            // 创建窗口时注入一次，确保第一帧即使用浅色主题。
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(Desktop::start(capture_available)))
+        }),
     )
 }
 
