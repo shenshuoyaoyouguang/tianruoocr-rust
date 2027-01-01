@@ -190,3 +190,5 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | 初版冻结（G0） | 主代理 | 全部子任务 |
 | 2027-01-01 | G0 预检消除 §2.7 的 String/Arc 表述冲突：最终 record_history 接收 Arc<str> 与 OcrMetrics，时间由入口内部读取，与 G4 一致 | 主代理 | T04B、T06B、T09 |
 | 2027-01-01 | T05/T08 的 HANDOFF 与性能文档要求由主代理按子代理报告统一补入，子代理不越过 §4 文件所有权；既有 benchmark 参数中的 2 是预热次数，线程数原实现固定为 2，T05 须保留该参数兼容 | 主代理 | T05、T08、T10、T09 |
+| 2027-01-01 | T01 对比度裁决：TEXT_TERTIARY 由参考值 #64748B 微调为 #627289，使其在 CANVAS 上达到 4.5638:1、SURFACE 上达到 4.8980:1，保留两种背景均 ≥4.5 的测试，不降低断言；DANGER_FG 按 §7.2 冻结值 #B91B1C。此处覆盖参考稿对应字面值 | T01 申请、主代理复算批准 | T01、全部后续 UI 任务、最终验收 |
+| 2027-01-01 | T05 可追加 OcrCancellation、OcrControl 构造/检查/RAII 终止回调注册与 try_recv_event()->Option<(Generation,OcrEvent)>；保留原最低签名和默认实现，取消注册不得死锁或误终止后续请求 | T05、主代理 | T04B、T06A、T09 |
