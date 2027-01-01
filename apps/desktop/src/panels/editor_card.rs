@@ -1,10 +1,26 @@
 //! 编辑卡片、空状态和不拦截鼠标的拖拽悬停提示。
 use super::action_bar::{Action, Breakpoint, capture_button};
-use crate::{Desktop, TranslateState, theme::*, widgets::button::secondary_button};
-use eframe::egui::{self, Ui};
+use crate::{Desktop, TranslateState, theme::*};
+use eframe::egui::{self, Align, Layout, Rect, Ui, pos2};
+
+/// 卡片内容宽度达到该值时原文与只读译文面板左右并排，否则上下堆叠。
+/// 取 600：默认 720 窗口的卡片内容宽约 664，达到阈值即左右并排；更窄的窗口才上下堆叠，
+/// 编辑器与查找栏保留完整宽度。
+const WIDE_PANE_MIN_WIDTH: f32 = 600.0;
+/// 两栏或上下两区之间的间距。
+const PANE_GAP: f32 = SPACE_3;
+/// 上下排列时译文面板的期望高度范围。
+const STACK_PANE_MIN: f32 = 88.0;
+const STACK_PANE_MAX: f32 = 180.0;
+/// 上下排列时至少留给原文编辑器的正文高度（约 2–3 行）；只有在此保底之外仍剩
+/// [`super::translate::PANEL_MIN_HEIGHT`] 可用高度时才显示译文面板，否则编辑区独占。
+const STACK_EDITOR_FLOOR: f32 = 64.0;
 
 /// 卡片包裹原生编辑器；文本统计遵循 OcrMetrics 的 chars/lines 定义。
-pub fn editor_card(ui: &mut Ui, app: &mut Desktop, breakpoint: Breakpoint) -> Option<Action> {
+///
+/// `breakpoint` 保留在签名中供调用方统一传参；空状态只剩居中的截图按钮，
+/// 宽窄布局行为一致，不再需要按断点分支。
+pub fn editor_card(ui: &mut Ui, app: &mut Desktop, _breakpoint: Breakpoint) -> Option<Action> {
     let mut action = None;
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(SPACE_4 as i8, SPACE_2 as i8))
@@ -23,49 +39,46 @@ pub fn editor_card(ui: &mut Ui, app: &mut Desktop, breakpoint: Breakpoint) -> Op
                         && !app.search.open
                         && !app.editor_open
                     {
-                        action =
-                            empty_state(ui, breakpoint, app.can_capture(), &mut app.editor_open);
+                        action = empty_state(ui, app.can_capture(), &mut app.editor_open);
                     } else {
                         // 一旦进入原生编辑器，清空文本也保留控件、焦点和撤销记录。
                         app.editor_open = true;
-                        if !app.text.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("识别结果")
-                                        .small()
-                                        .strong()
-                                        .color(TEXT_SECONDARY),
-                                );
-                                // INTEGRATION(T06B): 历史载入后也按当前可编辑文本统计，避免沿用过期指标。
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} 字 · {} 行",
-                                        app.text.chars().count(),
-                                        app.text.lines().count()
-                                    ))
-                                    .small()
-                                    .color(TEXT_TERTIARY),
-                                );
-                            });
-                            ui.separator();
-                        }
-                        if matches!(app.translate_state, TranslateState::Idle) {
-                            app.editor(ui);
+                        if matches!(app.translate_state, TranslateState::Ready { .. }) {
+                            // 翻译完成后整张卡片交给整宽双语对照表，不再绘制原文编辑器。
+                            action = compare_view(ui, app);
                         } else {
-                            // 译文区固定在卡片底部，编辑器占用其余高度；底部起排保证对照区不被挤出视口。
-                            let translated = ui
-                                .with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                                    let section = super::translate::section(ui, app);
-                                    ui.allocate_ui_with_layout(
-                                        ui.available_size(),
-                                        egui::Layout::top_down(egui::Align::LEFT),
-                                        |ui| app.editor(ui),
+                            if !app.text.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("识别结果")
+                                            .small()
+                                            .strong()
+                                            .color(TEXT_SECONDARY),
                                     );
-                                    section
-                                })
-                                .inner;
-                            if translated.is_some() {
-                                action = translated;
+                                    // INTEGRATION(T06B): 历史载入后也按当前可编辑文本统计，避免沿用过期指标。
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} 字 · {} 行",
+                                            app.text.chars().count(),
+                                            app.text.lines().count()
+                                        ))
+                                        .small()
+                                        .color(TEXT_TERTIARY),
+                                    );
+                                });
+                                ui.separator();
+                            }
+                            if matches!(app.translate_state, TranslateState::Idle) {
+                                // 空闲：没有译文面板与占位文字，原文编辑器占满整宽；
+                                // 沿用与 panes 相同的 source_pane 作用域，切换状态时保留编辑器状态。
+                                let area = ui.available_rect_before_wrap();
+                                let _ = ui.scope_builder(pane("source_pane", area), |ui| {
+                                    ui.set_min_size(area.size());
+                                    app.editor(ui);
+                                });
+                            } else {
+                                // 翻译中、失败：原文编辑器 + 只读译文面板。
+                                panes(ui, app);
                             }
                         }
                     }
@@ -74,12 +87,96 @@ pub fn editor_card(ui: &mut Ui, app: &mut Desktop, breakpoint: Breakpoint) -> Op
     action
 }
 
-fn empty_state(
-    ui: &mut Ui,
-    breakpoint: Breakpoint,
-    can_capture: bool,
-    editor_open: &mut bool,
-) -> Option<Action> {
+/// 翻译完成后的整宽对照视图：占满编辑卡片内容区，内部自行滚动。
+fn compare_view(ui: &mut Ui, app: &Desktop) -> Option<Action> {
+    let area = ui.available_rect_before_wrap();
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt("compare_view")
+            .max_rect(area)
+            .layout(Layout::top_down(Align::LEFT)),
+        |ui| {
+            ui.set_min_size(area.size());
+            super::translate::compare(ui, app)
+        },
+    )
+    .inner
+}
+
+/// 翻译中、失败时的原文编辑器 + 只读译文面板布局。
+///
+/// 译文面板不带按钮，因此编辑器优先：剩余高度不足 [`super::translate::PANEL_MIN_HEIGHT`]
+/// 时只画编辑器；编辑器子界面固定 ID，跨宽度切换时仍保留状态与焦点。
+fn panes(ui: &mut Ui, app: &mut Desktop) {
+    let area = ui.available_rect_before_wrap();
+    let layout = if area.height() < super::translate::PANEL_MIN_HEIGHT {
+        None
+    } else if area.width() >= WIDE_PANE_MIN_WIDTH {
+        Some(side_by_side_rects(area))
+    } else {
+        stacked_rects(area)
+    };
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt("dual_pane")
+            .max_rect(area)
+            .layout(Layout::top_down(Align::LEFT)),
+        |ui| {
+            ui.set_min_size(area.size());
+            let Some((source, translation)) = layout else {
+                // 面板放不下：编辑器独占整块区域，原文始终可读可编辑。
+                let _ = ui.scope_builder(pane("source_pane", area), |ui| {
+                    ui.set_min_size(area.size());
+                    app.editor(ui);
+                });
+                return;
+            };
+            let _ = ui.scope_builder(pane("source_pane", source), |ui| {
+                ui.set_min_size(source.size());
+                app.editor(ui);
+            });
+            let _ = ui.scope_builder(pane("translation_pane", translation), |ui| {
+                ui.set_min_size(translation.size());
+                super::translate::section(ui, app);
+            });
+        },
+    );
+}
+
+fn pane(id_salt: &str, rect: Rect) -> egui::UiBuilder {
+    egui::UiBuilder::new()
+        .id_salt(id_salt)
+        .max_rect(rect)
+        .layout(Layout::top_down(Align::LEFT))
+}
+
+/// 左右并排：两栏各占一半宽度，中间留 `PANE_GAP`。
+fn side_by_side_rects(area: Rect) -> (Rect, Rect) {
+    let width = ((area.width() - PANE_GAP) / 2.0).max(0.0);
+    let source = Rect::from_min_max(area.min, pos2(area.min.x + width, area.max.y));
+    let translation = Rect::from_min_max(pos2(source.max.x + PANE_GAP, area.min.y), area.max);
+    (source, translation)
+}
+
+/// 上下堆叠：只读面板限高在底部，编辑器占上方剩余高度。
+///
+/// 编辑器始终保留 `STACK_EDITOR_FLOOR`；若扣除保底与间距后面板不足
+/// `super::translate::PANEL_MIN_HEIGHT`，返回 `None` 让编辑器独占整块区域，绝不让面板溢出卡片。
+fn stacked_rects(area: Rect) -> Option<(Rect, Rect)> {
+    let height = area.height();
+    let preferred = (height * 0.42).clamp(STACK_PANE_MIN, STACK_PANE_MAX);
+    let with_editor_floor = height - PANE_GAP - STACK_EDITOR_FLOOR;
+    let panel = preferred.min(with_editor_floor);
+    if panel < super::translate::PANEL_MIN_HEIGHT {
+        return None;
+    }
+    let split = area.max.y - panel - PANE_GAP;
+    let source = Rect::from_min_max(area.min, pos2(area.max.x, split));
+    let translation = Rect::from_min_max(pos2(area.min.x, split + PANE_GAP), area.max);
+    Some((source, translation))
+}
+
+fn empty_state(ui: &mut Ui, can_capture: bool, editor_open: &mut bool) -> Option<Action> {
     let available = ui.available_rect_before_wrap();
     // 只测量紧凑内容，不绘制、不接收输入；随后把整组放进卡片中央。
     let mut measuring = ui.new_child(
@@ -89,7 +186,7 @@ fn empty_state(
             .layout(egui::Layout::top_down(egui::Align::Center))
             .invisible(),
     );
-    empty_state_contents(&mut measuring, breakpoint, can_capture, &mut false);
+    empty_state_contents(&mut measuring, can_capture, &mut false);
     let height = measuring.min_rect().height();
     let rect = egui::Rect::from_min_size(
         egui::pos2(
@@ -103,17 +200,12 @@ fn empty_state(
             .id_salt("empty_state_contents")
             .max_rect(rect)
             .layout(egui::Layout::top_down(egui::Align::Center)),
-        |ui| empty_state_contents(ui, breakpoint, can_capture, editor_open),
+        |ui| empty_state_contents(ui, can_capture, editor_open),
     )
     .inner
 }
 
-fn empty_state_contents(
-    ui: &mut Ui,
-    breakpoint: Breakpoint,
-    can_capture: bool,
-    editor_open: &mut bool,
-) -> Option<Action> {
+fn empty_state_contents(ui: &mut Ui, can_capture: bool, editor_open: &mut bool) -> Option<Action> {
     let mut action = None;
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = SPACE_1 / 2.0;
@@ -128,55 +220,14 @@ fn empty_state_contents(
                 .small()
                 .color(TEXT_TERTIARY),
         );
-        if ui
-            .link("在此粘贴或编辑文字")
-            .on_hover_text("截图快捷键：Ctrl+Shift+F4")
-            .clicked()
-        {
+        if ui.link("在此粘贴或编辑文字").clicked() {
             *editor_open = true;
             ui.ctx().request_repaint();
         }
         ui.add_space(SPACE_1 / 2.0);
-        let mut buttons = |ui: &mut Ui| {
-            if capture_button(ui, can_capture) {
-                action = Some(Action::Capture);
-            }
-            if ui
-                .add_enabled_ui(tianruo_windows_platform::FILE_DIALOG_SUPPORTED, |ui| {
-                    secondary_button(ui, "选择图片…")
-                })
-                .inner
-                .clicked()
-            {
-                action = Some(Action::PickImage);
-            }
-        };
-        if breakpoint == Breakpoint::Wide {
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let capture = if cfg!(windows) {
-                "截图识别"
-            } else {
-                "截图识别（仅 Windows）"
-            };
-            let width = [capture, "选择图片…"]
-                .into_iter()
-                .map(|label| {
-                    (ui.painter()
-                        .layout_no_wrap(label.into(), font.clone(), TEXT_PRIMARY)
-                        .size()
-                        .x
-                        + SPACE_6)
-                        .max(BTN_MD)
-                })
-                .sum::<f32>()
-                + ui.spacing().item_spacing.x;
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, BTN_LG),
-                egui::Layout::left_to_right(egui::Align::Center),
-                &mut buttons,
-            );
-        } else {
-            ui.vertical_centered(&mut buttons);
+        // 图片可直接拖入窗口，不再放「选择图片…」按钮；仅保留居中的截图入口。
+        if capture_button(ui, can_capture) {
+            action = Some(Action::Capture);
         }
     });
     action
@@ -237,13 +288,14 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
-    fn empty_state_keeps_actions_without_persistent_shortcut() {
-        let mut wide_geometry = None;
-        for (width, height, breakpoint) in [
-            (720.0, 520.0, Breakpoint::Wide),
-            (720.0, 700.0, Breakpoint::Wide),
-            (600.0, 480.0, Breakpoint::Medium),
-            (420.0, 360.0, Breakpoint::Narrow),
+    fn empty_state_keeps_capture_action_without_pick_button_or_shortcut() {
+        // 宽几何一致性只比较两条宽布局样本（720 宽、不同高度）。
+        let mut wide_geometry: Option<(f32, egui::Rect, [f32; 4])> = None;
+        for (width, height) in [
+            (720.0, 520.0),
+            (720.0, 700.0),
+            (600.0, 480.0),
+            (420.0, 360.0),
         ] {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(width, height))
@@ -253,13 +305,14 @@ mod tests {
                     move |ui, (editor_open, available)| {
                         crate::theme::apply(ui.ctx());
                         *available = ui.available_rect_before_wrap();
-                        empty_state(ui, breakpoint, true, editor_open);
+                        empty_state(ui, true, editor_open);
                     },
                     (false, egui::Rect::NOTHING),
                 );
             harness.run();
             harness.get_by_label("在此粘贴或编辑文字");
-            harness.get_by_label("选择图片…");
+            // 图片可直接拖入，空状态不再提供「选择图片…」按钮。
+            assert!(harness.query_by_label("选择图片…").is_none());
             assert!(harness.query_by_label("Ctrl+Shift+F4").is_none());
             let icon = harness.get_by_label("▧").rect();
             let title = harness.get_by_label("拖入图片，或框选屏幕文字").rect();
@@ -274,14 +327,12 @@ mod tests {
                     "截图识别（仅 Windows）"
                 })
                 .rect();
-            let pick = harness.get_by_label("选择图片…").rect();
             let available = harness.state().1;
             let group = icon
                 .union(title)
                 .union(description)
                 .union(link)
-                .union(capture)
-                .union(pick);
+                .union(capture);
             assert!(
                 (group.center().x - available.center().x).abs() <= 1.0,
                 "{width}x{height}: {group:?} {available:?}"
@@ -290,11 +341,14 @@ mod tests {
                 (group.center().y - available.center().y).abs() <= 1.0,
                 "{width}x{height}: {group:?} {available:?}"
             );
-            for rect in [icon, title, description, link] {
-                assert!((rect.center().x - available.center().x).abs() <= 1.0);
+            // 宽窄布局一致：每一行与唯一按钮都水平居中。
+            for rect in [icon, title, description, link, capture] {
+                assert!(
+                    (rect.center().x - available.center().x).abs() <= 1.0,
+                    "{width}x{height}: {rect:?} {available:?}"
+                );
             }
             assert_eq!(capture.height(), BTN_LG);
-            assert_eq!(pick.height(), BTN_MD);
             assert!(
                 title.top() >= icon.bottom()
                     && description.top() >= title.bottom()
@@ -302,11 +356,8 @@ mod tests {
             );
             assert!(capture.top() >= link.bottom());
             assert!(capture.top() - link.bottom() <= SPACE_3);
-            assert!(pick.bottom() <= height);
-            if breakpoint == Breakpoint::Wide {
-                assert_eq!(capture.center().y, pick.center().y);
-                assert!((capture.union(pick).center().x - available.center().x).abs() <= 1.0);
-                assert!(pick.left() > capture.right());
+            assert!(capture.bottom() <= height);
+            if width == 720.0 {
                 let gaps = [
                     title.top() - icon.bottom(),
                     description.top() - title.bottom(),
@@ -314,7 +365,6 @@ mod tests {
                     capture.top() - link.bottom(),
                 ];
                 if let Some((previous_height, previous_group, previous_gaps)) = wide_geometry {
-                    let previous_group: egui::Rect = previous_group;
                     assert_eq!(group.height(), previous_group.height());
                     assert_eq!(gaps, previous_gaps);
                     assert_eq!(
@@ -323,10 +373,6 @@ mod tests {
                     );
                 }
                 wide_geometry = Some((height, group, gaps));
-            } else {
-                assert!(pick.top() >= capture.bottom());
-                assert!((capture.center().x - available.center().x).abs() <= 1.0);
-                assert!((pick.center().x - available.center().x).abs() <= 1.0);
             }
             harness.get_by_label("在此粘贴或编辑文字").click();
             harness.run();
@@ -347,14 +393,16 @@ mod tests {
                 .last()
                 .unwrap()
                 .rect();
-            let pick = app.get_all_by_label("选择图片…").last().unwrap().rect();
-            let group = icon.union(link).union(capture).union(pick);
-            assert!((group.center().x - workspace.center().x).abs() <= 1.0);
+            let group = icon.union(link).union(capture);
+            assert!(
+                (group.center().x - workspace.center().x).abs() <= 1.0,
+                "{width}x{height}: {group:?} {workspace:?}"
+            );
             assert!(
                 (group.center().y - workspace.center().y).abs() <= 1.0,
                 "{width}x{height}: {group:?} {workspace:?}"
             );
-            assert!(pick.bottom() <= height);
+            assert!(capture.bottom() <= height);
             app.get_by_label("在此粘贴或编辑文字").click();
             app.run();
             assert!(app.state().editor_open);

@@ -395,7 +395,6 @@ pub enum AlertAction {
     RetryLoad,
     RevealModelDir,
     RetryRequest,
-    RetryTranslate,
     Dismiss,
 }
 #[allow(dead_code, reason = "T04B 将操作语义映射成按钮文案")]
@@ -406,7 +405,6 @@ impl AlertAction {
             Self::RetryLoad => "重试加载模型",
             Self::RevealModelDir => "检查模型目录",
             Self::RetryRequest => "重试",
-            Self::RetryTranslate => "重试翻译",
             Self::Dismiss => "关闭",
         }
     }

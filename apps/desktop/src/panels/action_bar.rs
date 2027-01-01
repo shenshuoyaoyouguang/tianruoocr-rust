@@ -22,10 +22,10 @@ pub fn breakpoint_for_width(width: f32) -> Breakpoint {
 }
 
 /// 只报告用户动作，由 Desktop 集中处理，组件不改变识别或复制语义。
+/// 图片直接拖入窗口，不再有选择图片入口；翻译只有「翻译/取消翻译/重新翻译」一个动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Capture,
-    PickImage,
     CopyAll,
     CopyMerged,
     Merge,
@@ -35,7 +35,21 @@ pub enum Action {
     Translate,
     CancelTranslate,
     CopyTranslation,
-    Retranslate,
+    /// 从对照视图返回原文编辑。
+    EditOriginal,
+}
+
+/// 操作栏翻译按钮的文案、可用性与悬停说明，由 Desktop 按译文状态计算后传入。
+#[derive(Clone, Copy, Debug)]
+pub struct TranslateControl<'a> {
+    /// 按钮文案：空闲「翻译」、翻译中「取消翻译」、完成/失败后「重新翻译」。
+    pub label: &'a str,
+    /// 空闲/重试状态下是否可用；翻译中忽略此值，按钮始终可点以取消。
+    pub enabled: bool,
+    /// 是否正在翻译；为 true 时按钮可点并返回 `Action::CancelTranslate`。
+    pub busy: bool,
+    /// 悬停说明；禁用时作为不可用原因显示。
+    pub tooltip: &'a str,
 }
 
 /// 截图按钮保持固定名称，快捷键只在悬停说明中展示。
@@ -76,15 +90,29 @@ fn text_tools(ui: &mut Ui, has_text: bool, action: &mut Option<Action>) {
     });
 }
 
-/// 翻译按钮的状态与悬停说明；由桌面端根据配置与任务阶段计算。
-#[derive(Clone, Copy, Debug)]
-pub struct TranslateControl<'a> {
-    pub enabled: bool,
-    pub busy: bool,
-    pub tooltip: &'a str,
+/// 翻译入口：次要按钮样式与原「选择图片…」一致，固定排在截图识别之后。
+/// 翻译中始终可点并返回取消动作；禁用时只通过悬停说明原因。
+fn translate_button(ui: &mut Ui, translate: TranslateControl<'_>, action: &mut Option<Action>) {
+    let clickable = translate.busy || translate.enabled;
+    let response = ui
+        .add_enabled_ui(clickable, |ui| secondary_button(ui, translate.label))
+        .inner;
+    let response = match (clickable, translate.tooltip.is_empty()) {
+        (_, true) => response,
+        (true, false) => response.on_hover_text(translate.tooltip),
+        (false, false) => response.on_disabled_hover_text(translate.tooltip),
+    };
+    if response.clicked() {
+        *action = Some(if translate.busy {
+            Action::CancelTranslate
+        } else {
+            Action::Translate
+        });
+    }
 }
 
 /// 宽、中布局一排；窄布局两排。按钮尺寸不变，快捷键只在截图按钮悬停时显示。
+/// 翻译入口排在第二位（截图识别之后），操作栏不再有其他翻译/取消/重试按钮。
 pub fn action_bar(
     ui: &mut Ui,
     breakpoint: Breakpoint,
@@ -116,39 +144,13 @@ pub fn action_bar(
                 if capture.clicked() {
                     action = Some(Action::Capture);
                 }
-                if ui
-                    .add_enabled_ui(tianruo_windows_platform::FILE_DIALOG_SUPPORTED, |ui| {
-                        secondary_button(ui, "选择图片…")
-                    })
-                    .inner
-                    .clicked()
-                {
-                    action = Some(Action::PickImage);
-                }
+                translate_button(ui, translate, &mut action);
                 if ui
                     .add_enabled_ui(has_text, |ui| ghost_button(ui, "复制全部"))
                     .inner
                     .clicked()
                 {
                     action = Some(Action::CopyAll);
-                }
-                let translate_label = if translate.busy {
-                    "取消翻译"
-                } else {
-                    "翻译"
-                };
-                let translate_button = ui
-                    .add_enabled_ui(translate.busy || translate.enabled, |ui| {
-                        ghost_button(ui, translate_label)
-                    })
-                    .inner
-                    .on_hover_text(translate.tooltip);
-                if translate_button.clicked() {
-                    action = Some(if translate.busy {
-                        Action::CancelTranslate
-                    } else {
-                        Action::Translate
-                    });
                 }
                 if breakpoint != Breakpoint::Narrow {
                     text_tools(ui, has_text, &mut action);
@@ -183,6 +185,12 @@ mod tests {
         Harness,
         kittest::{NodeT, Queryable},
     };
+    const CAPTURE_LABEL: &str = if cfg!(windows) {
+        "截图识别"
+    } else {
+        "截图识别（仅 Windows）"
+    };
+
     #[test]
     fn breakpoints_use_exact_logical_boundaries() {
         assert_eq!(breakpoint_for_width(559.9), Breakpoint::Narrow);
@@ -210,9 +218,10 @@ mod tests {
                                 true,
                                 "截图识别 (Ctrl+Shift+F4)",
                                 TranslateControl {
-                                    enabled: false,
+                                    label: "翻译",
+                                    enabled: true,
                                     busy: false,
-                                    tooltip: "翻译未配置",
+                                    tooltip: "翻译当前文本",
                                 },
                             );
                         })
@@ -230,15 +239,47 @@ mod tests {
         assert_eq!(harness.get_by_label("文字工具").rect().height(), BTN_MD);
         assert!(harness.query_by_label("更多操作").is_none());
         assert!(harness.query_by_label("Ctrl+Shift+F4").is_none());
+        // 翻译替换原「选择图片…」，固定排在截图识别之后、复制全部之前。
+        for label in [
+            CAPTURE_LABEL,
+            "翻译",
+            "复制全部",
+            "文字工具",
+            "历史",
+            "设置",
+        ] {
+            harness.get_by_label(label);
+        }
+        assert!(harness.query_by_label("选择图片…").is_none());
+        let capture = harness.get_by_label(CAPTURE_LABEL).rect();
+        let translate = harness.get_by_label("翻译").rect();
+        let copy = harness.get_by_label("复制全部").rect();
+        assert_eq!(translate.height(), BTN_MD);
+        assert!(capture.max.x <= translate.min.x);
+        assert!(translate.max.x <= copy.min.x);
     }
 
-    #[derive(Default)]
     struct ActionState {
         has_text: bool,
+        label: &'static str,
+        enabled: bool,
+        busy: bool,
+        tooltip: &'static str,
         actions: Vec<Action>,
     }
 
-    fn action_harness(width: f32, has_text: bool) -> Harness<'static, ActionState> {
+    fn idle_state(has_text: bool) -> ActionState {
+        ActionState {
+            has_text,
+            label: "翻译",
+            enabled: true,
+            busy: false,
+            tooltip: "翻译当前文本",
+            actions: Vec::new(),
+        }
+    }
+
+    fn action_harness(width: f32, initial: ActionState) -> Harness<'static, ActionState> {
         Harness::builder()
             .with_size(egui::vec2(width, 200.0))
             .allow_missing_glyphs()
@@ -247,42 +288,36 @@ mod tests {
                 move |ui, state: &mut ActionState| {
                     crate::theme::apply(ui.ctx());
                     ui.set_style(ui.ctx().global_style());
+                    let translate = TranslateControl {
+                        label: state.label,
+                        enabled: state.enabled,
+                        busy: state.busy,
+                        tooltip: state.tooltip,
+                    };
                     if let Some(action) = action_bar(
                         ui,
                         breakpoint_for_width(width),
                         true,
                         state.has_text,
                         "截图快捷键：Ctrl+Shift+F4",
-                        TranslateControl {
-                            enabled: true,
-                            busy: false,
-                            tooltip: "翻译当前文字（发送至谷歌翻译）",
-                        },
+                        translate,
                     ) {
                         state.actions.push(action);
                     }
                 },
-                ActionState {
-                    has_text,
-                    ..Default::default()
-                },
+                initial,
             )
     }
 
     #[test]
     fn common_actions_and_text_menu_return_original_actions_at_all_widths() {
         for width in [720.0, 600.0, 420.0] {
-            let mut h = action_harness(width, true);
+            let mut h = action_harness(width, idle_state(true));
             h.run();
+            assert!(h.query_by_label("选择图片…").is_none());
             for (label, expected) in [
-                (
-                    if cfg!(windows) {
-                        "截图识别"
-                    } else {
-                        "截图识别（仅 Windows）"
-                    },
-                    Action::Capture,
-                ),
+                (CAPTURE_LABEL, Action::Capture),
+                ("翻译", Action::Translate),
                 ("复制全部", Action::CopyAll),
                 ("历史", Action::History),
                 ("设置", Action::Settings),
@@ -290,11 +325,6 @@ mod tests {
                 h.get_by_label(label).click();
                 h.run();
                 assert_eq!(h.state().actions.last(), Some(&expected));
-            }
-            if tianruo_windows_platform::FILE_DIALOG_SUPPORTED {
-                h.get_by_label("选择图片…").click();
-                h.run();
-                assert_eq!(h.state().actions.last(), Some(&Action::PickImage));
             }
             for (label, expected) in [
                 ("合并复制", Action::CopyMerged),
@@ -312,9 +342,109 @@ mod tests {
     }
 
     #[test]
+    fn translate_button_follows_control_state_and_stays_second_at_all_widths() {
+        for width in [720.0, 600.0, 420.0] {
+            // 空闲：次要按钮样式，点击发起翻译；窄布局仍在第一排、紧挨截图识别。
+            let mut h = action_harness(width, idle_state(true));
+            h.run();
+            let capture = h.get_by_label(CAPTURE_LABEL).rect();
+            let translate = h.get_by_label("翻译").rect();
+            let copy = h.get_by_label("复制全部").rect();
+            assert_eq!(translate.height(), BTN_MD);
+            assert!(capture.max.x <= translate.min.x);
+            assert!(translate.max.x <= copy.min.x);
+            // 与「复制全部」同处第一排：主按钮高 36、次按钮高 32，允许 4 点内的居中差异。
+            assert!((translate.center().y - copy.center().y).abs() <= 4.0);
+            if breakpoint_for_width(width) == Breakpoint::Narrow {
+                assert!(translate.max.y <= h.get_by_label("文字工具").rect().min.y);
+            }
+            assert!(!h.get_by_label("翻译").accesskit_node().is_disabled());
+            h.get_by_label("翻译").click();
+            h.run();
+            assert_eq!(h.state().actions, [Action::Translate]);
+
+            // 翻译中：标签为取消翻译，忽略 enabled=false 始终可点并返回取消动作。
+            let mut h = action_harness(
+                width,
+                ActionState {
+                    label: "取消翻译",
+                    enabled: false,
+                    busy: true,
+                    tooltip: "正在翻译，点击取消",
+                    ..idle_state(true)
+                },
+            );
+            h.run();
+            let cancel = h.get_by_label("取消翻译");
+            assert!(!cancel.accesskit_node().is_disabled());
+            assert!(
+                (cancel.rect().center().y - h.get_by_label("复制全部").rect().center().y).abs()
+                    <= 4.0
+            );
+            h.get_by_label("取消翻译").click();
+            h.run();
+            assert_eq!(h.state().actions, [Action::CancelTranslate]);
+
+            // 完成/失败后重试：标签为重新翻译，点击仍走翻译动作。
+            let mut h = action_harness(
+                width,
+                ActionState {
+                    label: "重新翻译",
+                    ..idle_state(true)
+                },
+            );
+            h.run();
+            h.get_by_label("重新翻译").click();
+            h.run();
+            assert_eq!(h.state().actions, [Action::Translate]);
+
+            // 禁用：不可点且不产生动作，悬停说明用于解释缺失项。
+            let mut h = action_harness(
+                width,
+                ActionState {
+                    enabled: false,
+                    tooltip: "未配置翻译服务或没有可翻译的文字",
+                    ..idle_state(true)
+                },
+            );
+            h.run();
+            assert!(h.get_by_label("翻译").accesskit_node().is_disabled());
+            h.get_by_label("翻译").click();
+            h.run();
+            assert!(h.state().actions.is_empty());
+        }
+    }
+
+    #[test]
+    fn translate_button_is_reachable_by_keyboard() {
+        let mut h = action_harness(
+            600.0,
+            ActionState {
+                label: "取消翻译",
+                enabled: false,
+                busy: true,
+                tooltip: "正在翻译，点击取消",
+                ..idle_state(true)
+            },
+        );
+        h.run();
+        for _ in 0..4 {
+            h.key_press(egui::Key::Tab);
+            h.run();
+            if h.get_by_label("取消翻译").is_focused() {
+                break;
+            }
+        }
+        assert!(h.get_by_label("取消翻译").is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().actions, [Action::CancelTranslate]);
+    }
+
+    #[test]
     fn text_menu_disables_copy_and_merge_without_text_but_keeps_find_available() {
         for width in [720.0, 600.0, 420.0] {
-            let mut h = action_harness(width, false);
+            let mut h = action_harness(width, idle_state(false));
             h.run();
             assert!(h.get_by_label("复制全部").accesskit_node().is_disabled());
             h.get_by_label("复制全部").click();
@@ -345,7 +475,7 @@ mod tests {
 
     #[test]
     fn text_tools_are_reachable_by_keyboard_and_escape_closes_menu() {
-        let mut h = action_harness(600.0, true);
+        let mut h = action_harness(600.0, idle_state(true));
         h.run();
         for _ in 0..6 {
             h.key_press(egui::Key::Tab);

@@ -418,7 +418,7 @@ pub fn show(
                             ui,
                             compact,
                             "隐私确认",
-                            "翻译前需确认文字将发送至所选翻译服务。",
+                            "默认开启；取消勾选后翻译入口禁用。文字会发送至所选翻译服务。",
                             false,
                             |ui| {
                                 let target = match draft.translate_provider {

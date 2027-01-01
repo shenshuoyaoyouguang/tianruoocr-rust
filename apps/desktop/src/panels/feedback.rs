@@ -24,8 +24,6 @@ pub enum FeedbackAction {
     RevealModelDir,
     /// 使用调用方缓存的图片重试识别。
     RetryRequest,
-    /// 以当前编辑区文本重新发起翻译。
-    RetryTranslate,
     /// 取消当前有效识别。
     CancelRecognition,
     /// 关闭指定提示，索引由调用方用于更新提示来源。
@@ -163,7 +161,6 @@ pub fn area(
                             AlertAction::RetryLoad => FeedbackAction::RetryLoad,
                             AlertAction::RevealModelDir => FeedbackAction::RevealModelDir,
                             AlertAction::RetryRequest => FeedbackAction::RetryRequest,
-                            AlertAction::RetryTranslate => FeedbackAction::RetryTranslate,
                             AlertAction::Dismiss => FeedbackAction::Dismiss(index),
                         });
                     }

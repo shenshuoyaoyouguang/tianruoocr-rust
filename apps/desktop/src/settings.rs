@@ -61,7 +61,9 @@ impl Default for Settings {
             translate_provider: TranslateProvider::Google,
             translate_target: TranslateTarget::Auto,
             translate_app_id: String::new(),
-            translate_consent: false,
+            // 默认服务为谷歌免密钥接口，默认开启隐私确认以便开箱即可翻译。
+            // 用户在设置中取消勾选并保存后会写入 false，读取时按显式值保持关闭。
+            translate_consent: true,
         }
     }
 }
@@ -866,7 +868,8 @@ mod tests {
         drafts[7].translate_provider = TranslateProvider::Baidu;
         drafts[8].translate_target = TranslateTarget::En;
         drafts[9].translate_app_id = "1234567890".into();
-        drafts[10].translate_consent = true;
+        // 默认开启，因此用 false 作为与基线不同的草稿。
+        drafts[10].translate_consent = false;
         assert!(drafts.iter().all(|draft| draft.dirty(&saved)));
     }
 
@@ -877,7 +880,8 @@ mod tests {
         assert_eq!(settings.translate_provider, TranslateProvider::Google);
         assert_eq!(settings.translate_target, TranslateTarget::Auto);
         assert_eq!(settings.translate_app_id, "");
-        assert!(!settings.translate_consent);
+        // 默认开启隐私确认，谷歌免密钥接口开箱可用。
+        assert!(settings.translate_consent);
         settings.translate_provider = TranslateProvider::Baidu;
         settings.translate_target = TranslateTarget::En;
         settings.translate_app_id = "2026010100000001".into();
@@ -889,11 +893,44 @@ mod tests {
         assert!(content.contains("translate_app_id=2026010100000001\n"));
         assert!(content.contains("translate_consent=true\n"));
         assert_eq!(Settings::read(&file.0).unwrap(), settings);
+        // 显式关闭隐私确认后，保存再读取必须保持 false。
+        settings.translate_consent = false;
+        settings.save(&file.0).unwrap();
+        assert!(
+            fs::read_to_string(&file.0)
+                .unwrap()
+                .contains("translate_consent=false\n")
+        );
+        assert_eq!(Settings::read(&file.0).unwrap(), settings);
         // 旧版设置文件缺少翻译键时逐项使用默认值，且不产生警告。
         fs::write(&file.0, "version=1\nmodel=small\nauto_copy=true\n").unwrap();
         let report = Settings::read_report(&file.0).unwrap();
         assert_eq!(report.settings, Settings::default());
         assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn translate_consent_defaults_on_and_explicit_off_is_respected() {
+        assert!(Settings::default().translate_consent);
+        let file = TestSettings::new("translate-consent-off");
+        // 缺少该键的旧设置文件按默认开启处理。
+        fs::write(&file.0, "version=1\ntranslate_provider=google\n").unwrap();
+        assert!(Settings::read(&file.0).unwrap().translate_consent);
+        // 用户取消勾选并保存后写入 false，后续读取必须保持关闭。
+        let settings = Settings {
+            translate_consent: false,
+            ..Default::default()
+        };
+        settings.save(&file.0).unwrap();
+        assert!(
+            fs::read_to_string(&file.0)
+                .unwrap()
+                .contains("translate_consent=false\n")
+        );
+        let report = Settings::read_report(&file.0).unwrap();
+        assert!(!report.settings.translate_consent);
+        assert_eq!(report.settings, settings);
+        assert!(report.warnings.is_empty() && report.backups.is_empty());
     }
 
     #[test]

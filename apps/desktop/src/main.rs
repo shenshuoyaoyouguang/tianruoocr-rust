@@ -200,6 +200,8 @@ struct Desktop {
     translate_state: TranslateState,
     translate_generation: u64,
     translate_secret: Option<String>,
+    /// 当前翻译失败横幅的正文，用于在重试或成功后移除旧提示。
+    translate_alert_body: Option<String>,
     settings_secret: panels::settings_modal::SecretDraft,
     translate_test: Option<Receiver<String>>,
     #[cfg(test)]
@@ -257,6 +259,7 @@ impl Default for Desktop {
             translate_state: TranslateState::Idle,
             translate_generation: 0,
             translate_secret: None,
+            translate_alert_body: None,
             settings_secret: panels::settings_modal::SecretDraft::default(),
             translate_test: None,
             #[cfg(test)]
@@ -504,12 +507,9 @@ impl Desktop {
         self.decode_image(path);
     }
 
-    /// 图片入口复用拖入文件的读取和请求代次处理。
-    fn pick_image(&mut self) {
-        self.on_pick_image(tianruo_windows_platform::pick_image_file(None));
-    }
-
     /// 取消选择不修改已有内容；选择失败使用现有错误反馈。
+    /// 选择图片按钮已移除（可直接拖入图片），保留测试用加载入口核对失败与取消语义。
+    #[cfg(test)]
     fn on_pick_image(&mut self, result: Result<Option<PathBuf>, tianruo_core::OcrError>) {
         match result {
             Ok(Some(path)) => self.drop_image(&path),
@@ -528,6 +528,31 @@ impl Desktop {
         {
             "截图识别（仅 Windows）".into()
         }
+    }
+
+    /// 顶部操作栏唯一翻译按钮的文案、可用状态、忙碌标记与悬停说明。
+    fn translate_control(&self) -> (&'static str, bool, bool, String) {
+        if matches!(self.translate_state, TranslateState::Translating { .. }) {
+            return ("取消翻译", true, true, "取消当前翻译".into());
+        }
+        let retry = matches!(
+            self.translate_state,
+            TranslateState::Ready { .. } | TranslateState::Failed { .. }
+        );
+        let label = if retry { "重新翻译" } else { "翻译" };
+        let provider = self.settings.translate_provider.label();
+        if let Some(reason) = self.translation_unavailable() {
+            return (label, false, false, reason.to_owned());
+        }
+        if self.text.trim().is_empty() {
+            return (label, false, false, "没有可翻译的文字".into());
+        }
+        let hint = if retry {
+            format!("重新翻译当前文字（发送至{provider}）")
+        } else {
+            format!("翻译当前文字（发送至{provider}）")
+        };
+        (label, true, false, hint)
     }
 
     /// 每帧供头部和反馈区共用的快照，所有阶段和完成分类仍来自 state。
@@ -557,21 +582,6 @@ impl Desktop {
             });
         }
         None
-    }
-
-    fn translate_tooltip(&self) -> String {
-        if matches!(self.translate_state, TranslateState::Translating { .. }) {
-            "取消当前翻译".into()
-        } else if let Some(reason) = self.translation_unavailable() {
-            reason.into()
-        } else if self.text.trim().is_empty() {
-            "没有可翻译的文字".into()
-        } else {
-            format!(
-                "翻译当前文字（发送至{}）",
-                self.settings.translate_provider.label()
-            )
-        }
     }
 
     /// 构造真实翻译后端；测试优先使用注入的替身。
@@ -676,8 +686,13 @@ impl Desktop {
             self.operation_warning("翻译线程已停止，识别不受影响。".into());
             return;
         }
-        self.operation_alerts
-            .retain(|alert| !alert.actions.contains(&state::AlertAction::RetryTranslate));
+        if let Some(body) = self.translate_alert_body.take() {
+            self.operation_alerts.retain(|alert| {
+                !(alert.severity == state::AlertSeverity::Warning
+                    && alert.actions.is_empty()
+                    && alert.body == body)
+            });
+        }
         self.translate_state = TranslateState::Translating {
             generation,
             snapshot,
@@ -746,16 +761,22 @@ impl Desktop {
         }
     }
 
-    /// 失败横幅：可关闭并带「重试翻译」动作；替换上一条翻译失败提示，避免堆积。
+    /// 失败横幅只提示原因且可关闭；重试入口唯一在顶部「重新翻译」按钮，避免重复按钮。
     fn push_translate_warning(&mut self, error: TranslateError) {
-        self.operation_alerts
-            .retain(|alert| !alert.actions.contains(&state::AlertAction::RetryTranslate));
+        let body = error.message().to_owned();
+        if let Some(previous) = self.translate_alert_body.replace(body.clone()) {
+            self.operation_alerts.retain(|alert| {
+                !(alert.severity == state::AlertSeverity::Warning
+                    && alert.actions.is_empty()
+                    && alert.body == previous)
+            });
+        }
         self.operation_alerts.push(state::AlertModel {
             severity: state::AlertSeverity::Warning,
             title: None,
-            body: error.message().to_owned(),
+            body,
             mono_paths: Vec::new(),
-            actions: vec![state::AlertAction::RetryTranslate],
+            actions: Vec::new(),
             dismissible: true,
         });
     }
@@ -963,13 +984,11 @@ impl Desktop {
         &mut self,
         action: Option<panels::feedback::FeedbackAction>,
         model: &FeedbackModel,
-        ctx: &egui::Context,
     ) {
         use panels::feedback::FeedbackAction;
         match action {
             Some(FeedbackAction::RetryLoad) => self.reload_engine(Engine::load),
             Some(FeedbackAction::CancelRecognition) => self.cancel_ocr(),
-            Some(FeedbackAction::RetryTranslate) => self.begin_translation(ctx),
             Some(FeedbackAction::RetryRequest) => {
                 if let Some(image) = self.retry_image.take() {
                     self.begin_request();
@@ -1074,7 +1093,6 @@ impl Desktop {
         use panels::action_bar::Action;
         match action {
             Some(Action::Capture) => self.start_capture(ctx, frame),
-            Some(Action::PickImage) => self.pick_image(),
             Some(Action::CopyAll) => {
                 self.copy_with_feedback(ctx, &self.text.clone(), false);
             }
@@ -1082,12 +1100,25 @@ impl Desktop {
                 self.copy_with_feedback(ctx, &tianruo_core::merge_lines(&self.text), false);
             }
             Some(Action::Merge) => self.merge_text(),
-            Some(Action::Find) => self.search.open = !self.search.open,
+            Some(Action::Find) => {
+                if matches!(self.translate_state, TranslateState::Ready { .. }) {
+                    // 对照视图没有查找栏：先回到原文编辑再打开查找，避免点击无反应。
+                    self.invalidate_translation();
+                    self.search.open = true;
+                    ctx.request_repaint();
+                } else {
+                    self.search.open = !self.search.open;
+                }
+            }
             Some(Action::History) => self.toggle_history(),
             Some(Action::Settings) => self.open_settings(),
-            Some(Action::Translate | Action::Retranslate) => self.begin_translation(ctx),
+            Some(Action::Translate) => self.begin_translation(ctx),
             Some(Action::CancelTranslate) => self.cancel_translate(),
             Some(Action::CopyTranslation) => self.copy_translation(ctx),
+            Some(Action::EditOriginal) => {
+                self.invalidate_translation();
+                ctx.request_repaint();
+            }
             None => {}
         }
     }
@@ -1694,11 +1725,7 @@ impl eframe::App for Desktop {
                 let breakpoint = panels::action_bar::breakpoint_for_width(ui.available_width());
                 let model = self.feedback_model();
                 panels::header::header(ui, &model.pill, breakpoint);
-                let translate_busy =
-                    matches!(self.translate_state, TranslateState::Translating { .. });
-                let translate_enabled =
-                    self.translation_unavailable().is_none() && !self.text.trim().is_empty();
-                let translate_tooltip = self.translate_tooltip();
+                let (label, enabled, busy, tooltip) = self.translate_control();
                 let action = panels::action_bar::action_bar(
                     ui,
                     breakpoint,
@@ -1706,9 +1733,10 @@ impl eframe::App for Desktop {
                     !self.text.is_empty(),
                     &self.capture_tooltip(),
                     panels::action_bar::TranslateControl {
-                        enabled: translate_enabled,
-                        busy: translate_busy,
-                        tooltip: &translate_tooltip,
+                        label,
+                        enabled,
+                        busy,
+                        tooltip: &tooltip,
                     },
                 );
                 self.handle_ui_action(action, ui.ctx(), frame);
@@ -1721,7 +1749,7 @@ impl eframe::App for Desktop {
                         panels::feedback::area(ui, &model, &self.toast, &mut self.detail_open)
                     })
                     .inner;
-                self.handle_feedback_action(action, &model, ui.ctx());
+                self.handle_feedback_action(action, &model);
                 // INTEGRATION(T06B)：沿用主窗口四段布局，只在工作区接入抽屉。
                 let action = self.workspace(ui, breakpoint);
                 self.handle_ui_action(action, ui.ctx(), frame);
@@ -1762,9 +1790,17 @@ mod tests {
             let capture = harness.get_by_label(capture_button_label()).rect();
             assert_eq!(capture.height(), theme::BTN_LG);
             assert_eq!(capture.top(), theme::HEADER_H + (theme::SPACE_5 / 2.0));
+            // 翻译固定为第二位：截图识别之后、复制全部之前；选择图片已移除。
+            let translate = harness.get_by_label("翻译").rect();
+            let copy = harness.get_by_label("复制全部").rect();
+            assert!(
+                capture.right() <= translate.left() && translate.right() <= copy.left(),
+                "{width}: capture={capture:?} translate={translate:?} copy={copy:?}"
+            );
+            assert!(harness.query_by_label("选择图片…").is_none());
             for label in [
                 capture_button_label(),
-                "选择图片…",
+                "翻译",
                 "复制全部",
                 "文字工具",
                 "历史",
@@ -1778,7 +1814,7 @@ mod tests {
             }
             let labels = [
                 capture_button_label(),
-                "选择图片…",
+                "翻译",
                 "复制全部",
                 "文字工具",
                 "历史",
@@ -1802,8 +1838,7 @@ mod tests {
                     < harness.get_by_label("设置").rect().left()
             );
             if width >= 560.0 {
-                for label in ["选择图片…", "复制全部", "文字工具", "历史", "设置"]
-                {
+                for label in ["翻译", "复制全部", "文字工具", "历史", "设置"] {
                     let rect = harness.get_by_label(label).rect();
                     assert!(
                         rect.right() <= width && rect.center().y == capture.center().y,
@@ -1835,7 +1870,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_state_actions_stack_and_pick_image_flow_preserves_cancellation() {
+    fn empty_state_actions_stack_without_pick_button_and_pick_flow_preserves_text() {
         let mut harness = harness_for(Desktop::from_engine(
             true,
             Ok(stub_engine(text_result("图片文字"))),
@@ -1848,22 +1883,13 @@ mod tests {
             .map(|node| node.rect())
             .collect();
         assert_eq!(captures.len(), 2);
-        let picks: Vec<_> = harness.get_all_by_label("选择图片…").collect();
-        assert_eq!(picks.len(), 2);
-        let toolbar_pick = &picks[0];
-        assert!(toolbar_pick.rect().bottom() <= captures[0].bottom());
-        assert_eq!(
-            toolbar_pick.accesskit_node().is_disabled(),
-            !tianruo_windows_platform::FILE_DIALOG_SUPPORTED
-        );
-        let pick = &picks[1];
-        assert_eq!(
-            pick.accesskit_node().is_disabled(),
-            !tianruo_windows_platform::FILE_DIALOG_SUPPORTED
-        );
-        assert!(pick.rect().top() >= captures[1].bottom());
-        assert!(pick.rect().bottom() <= 360.0);
-        assert!(pick.rect().right() <= 420.0);
+        // 选择图片按钮已在顶部与空状态移除：图片可直接拖入。
+        assert!(harness.query_by_label("选择图片…").is_none());
+        for capture in &captures {
+            assert!(capture.left() >= 0.0 && capture.right() <= 420.0);
+            assert!(capture.bottom() <= 360.0);
+        }
+        assert!(harness.get_by_label("翻译").accesskit_node().is_disabled());
         harness.state_mut().text = "旧文本".into();
         let generation = harness.state().generation;
         harness.state_mut().on_pick_image(Ok(None));
@@ -1961,7 +1987,9 @@ mod tests {
 
     #[test]
     fn editor_card_statistics_and_search_fields_fit_all_widths() {
-        for width in [720.0, 600.0, 420.0] {
+        // 默认与窄窗口下原文与译文并排（或堆叠）后，查找栏仍须全部落在窗口内。
+        // 1400 宽时半栏足以单行容纳查找栏，额外核对单行对齐与底色高度。
+        for width in [1400.0, 720.0, 600.0, 420.0] {
             let mut app = Desktop {
                 text: "天😀\n若".into(),
                 ..Default::default()
@@ -1979,7 +2007,7 @@ mod tests {
                     "{width}: {label} {rect:?}"
                 );
             }
-            if width == 720.0 {
+            if width == 1400.0 {
                 let query = harness.get_by_label("查找").rect();
                 let replace = harness.get_by_label("全部替换").rect();
                 assert_eq!(query.center().y, replace.center().y);
@@ -1990,7 +2018,11 @@ mod tests {
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Rect(rect)
                             if rect.fill == theme::N25
-                                && rect.rect.width() > theme::BTN_SM * 8.0 =>
+                                && rect.rect.width() > theme::BTN_SM * 8.0
+                                && (rect.rect.height() - (theme::BTN_SM + theme::SPACE_4))
+                                    .abs()
+                                    < 0.5
+                                && rect.rect.contains(query.center()) =>
                         {
                             Some(rect.rect)
                         }
@@ -3280,8 +3312,7 @@ mod tests {
             for _ in 0..20 {
                 harness.key_press_modifiers(modifiers, egui::Key::Tab);
                 harness.run();
-                for label in ["复制全部", "选择图片…", "历史", "设置", "文字工具"]
-                {
+                for label in ["复制全部", "翻译", "历史", "设置", "文字工具"] {
                     let nodes: Vec<_> = harness.get_all_by_label(label).collect();
                     assert!(!nodes.is_empty(), "背景操作仍应存在：{label}");
                     for node in nodes {
@@ -3738,12 +3769,7 @@ mod tests {
                 .actions
                 .contains(&state::AlertAction::RetryRequest)
         );
-        let ctx = egui::Context::default();
-        app.handle_feedback_action(
-            Some(panels::feedback::FeedbackAction::RetryRequest),
-            &model,
-            &ctx,
-        );
+        app.handle_feedback_action(Some(panels::feedback::FeedbackAction::RetryRequest), &model);
         assert_eq!(app.pending, Some(Generation(2)));
         await_ocr(&mut app);
         assert_eq!(app.text, "重试成功");
@@ -3888,31 +3914,18 @@ mod tests {
         app.accept_reveal_result(Err(OcrError::Backend("测试目录访问失败".into())));
         let model = app.feedback_model();
         assert_eq!(model.alerts.len(), 2);
-        let ctx = egui::Context::default();
-        app.handle_feedback_action(
-            Some(panels::feedback::FeedbackAction::Dismiss(1)),
-            &model,
-            &ctx,
-        );
+        app.handle_feedback_action(Some(panels::feedback::FeedbackAction::Dismiss(1)), &model);
         assert!(app.operation_alerts.is_empty());
         assert!(app.last_completion.is_some());
         let model = app.feedback_model();
-        app.handle_feedback_action(
-            Some(panels::feedback::FeedbackAction::Dismiss(0)),
-            &model,
-            &ctx,
-        );
+        app.handle_feedback_action(Some(panels::feedback::FeedbackAction::Dismiss(0)), &model);
         assert!(app.last_completion.is_none());
         assert!(app.feedback_model().alerts.is_empty());
         #[cfg(windows)]
         {
             app.shell.warnings.push("热键冲突测试".into());
             let model = app.feedback_model();
-            app.handle_feedback_action(
-                Some(panels::feedback::FeedbackAction::Dismiss(0)),
-                &model,
-                &ctx,
-            );
+            app.handle_feedback_action(Some(panels::feedback::FeedbackAction::Dismiss(0)), &model);
             assert!(app.feedback_model().alerts.is_empty());
             assert_eq!(app.shell.warnings, ["热键冲突测试"]);
         }
@@ -4271,23 +4284,35 @@ mod tests {
             assert_eq!(app.translate_state, TranslateState::Idle);
             return;
         }
-        // 默认服务为谷歌：只需隐私确认，不要求 AppID 与密钥。
+        // 默认：谷歌服务 + 隐私确认默认开启，开箱即可翻译，不需要 AppID 与密钥。
         assert_eq!(app.settings.translate_provider, TranslateProvider::Google);
+        assert!(app.settings.translate_consent);
+        assert_eq!(app.translation_unavailable(), None);
+        // 用户主动取消隐私确认后，入口禁用并说明原因。
+        app.settings.translate_consent = false;
         assert_eq!(
             app.translation_unavailable(),
             Some("翻译未启用：到 设置 → 翻译 确认文字将发送至谷歌翻译")
         );
-        app.settings.translate_consent = true;
-        assert_eq!(app.translation_unavailable(), None);
-        assert_eq!(app.translate_tooltip(), "翻译当前文字（发送至谷歌翻译）");
-        app.settings.translate_consent = false;
+        app.begin_translation(&ctx);
+        assert_eq!(app.translate_state, TranslateState::Idle);
+        assert_eq!(
+            app.operation_alerts.last().unwrap().body,
+            "翻译未启用：到 设置 → 翻译 确认文字将发送至谷歌翻译"
+        );
+        // 关闭翻译服务。
         app.settings.translate_provider = TranslateProvider::Off;
+        assert_eq!(
+            app.translation_unavailable(),
+            Some("翻译未开启：到 设置 → 翻译 选择翻译服务")
+        );
         app.begin_translation(&ctx);
         assert_eq!(app.translate_state, TranslateState::Idle);
         assert_eq!(
             app.operation_alerts.last().unwrap().body,
             "翻译未开启：到 设置 → 翻译 选择翻译服务"
         );
+        // 百度需要 AppID 与密钥，且同样需要隐私确认。
         app.settings.translate_provider = TranslateProvider::Baidu;
         assert!(
             app.translation_unavailable()
@@ -4301,10 +4326,13 @@ mod tests {
                 .contains("填写 AppID")
         );
         app.translate_secret = Some("secret".into());
-        assert!(app.translation_unavailable().unwrap().contains("确认文字"));
+        assert!(
+            app.translation_unavailable()
+                .unwrap()
+                .contains("确认文字将发送至百度翻译")
+        );
         app.settings.translate_consent = true;
         assert_eq!(app.translation_unavailable(), None);
-        assert_eq!(app.translate_tooltip(), "翻译当前文字（发送至百度翻译）");
     }
 
     #[test]
@@ -4320,6 +4348,9 @@ mod tests {
         let calls = enable_translation(&mut app, "EN:");
         let mut h = harness_for(app);
         h.run();
+        // 空闲时不再显示译文占位面板与「开始翻译」，由顶部第二位「翻译」按钮发起。
+        assert!(h.query_by_label("开始翻译").is_none());
+        assert!(h.query_by_label("译文 · 百度翻译").is_none());
         h.get_by_label("翻译").click();
         h.run();
         pump_until(&mut h, Duration::from_secs(5), |app| {
@@ -4330,7 +4361,12 @@ mod tests {
             *calls.lock().unwrap(),
             vec![vec!["中文第一行".to_owned(), "中文第二行".to_owned()]]
         );
-        h.get_by_label("译文 · 百度翻译 → 英文");
+        // 完成后顶部唯一按钮变为「重新翻译」，对照表内不再重复。
+        h.get_by_label("重新翻译");
+        assert_eq!(h.get_all_by_label("重新翻译").count(), 1);
+        h.get_by_label("翻译对照");
+        h.get_by_label("原文");
+        h.get_by_label("译文");
         h.get_by_label("EN:中文第一行");
         h.get_by_label("EN:中文第二行");
         let state = h.state();
@@ -4377,20 +4413,30 @@ mod tests {
         assert!(h.state().history.is_empty());
         assert!(copied_text(&h).is_empty());
         assert!(h.query_by_label("复制译文").is_none());
-        assert_eq!(
-            h.state().operation_alerts.last().unwrap().actions,
-            vec![state::AlertAction::RetryTranslate]
+        // 失败时原文编辑区与只读失败面板都在；重试入口唯一放在顶部按钮。
+        h.get_by_label("译文 · 百度翻译");
+        h.get_by_label("翻译失败");
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        assert_eq!(h.get_all_by_label("重新翻译").count(), 1);
+        assert!(
+            h.state()
+                .operation_alerts
+                .last()
+                .unwrap()
+                .actions
+                .is_empty()
         );
-        h.get_by_label("重试翻译").click();
+        assert!(h.query_by_label("重试翻译").is_none());
+        h.get_by_label("重新翻译").click();
         h.run();
         pump_until(&mut h, Duration::from_secs(5), |app| {
             matches!(app.translate_state, TranslateState::Ready { .. })
         });
         h.run();
+        h.get_by_label("翻译对照");
         h.get_by_label("EN:中文内容");
         assert_eq!(calls.lock().unwrap().len(), 2);
         assert!(h.state().operation_alerts.is_empty());
-        assert!(h.query_by_label("重试翻译").is_none());
     }
 
     #[test]
@@ -4473,6 +4519,11 @@ mod tests {
         });
         h.run();
         h.get_by_label("复制译文");
+        // 对照视图下点「编辑原文」返回编辑器，随后手动修改使译文作废。
+        h.get_by_label("编辑原文").click();
+        h.run();
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert!(h.query_by_label("复制译文").is_none());
         h.get_by_role(egui::accesskit::Role::MultilineTextInput)
             .click();
         h.run();
@@ -4480,7 +4531,6 @@ mod tests {
             .type_text("X");
         h.run();
         assert_eq!(h.state().translate_state, TranslateState::Idle);
-        assert!(h.query_by_label("复制译文").is_none());
         assert!(h.state().text.contains('X'));
     }
 
@@ -4521,6 +4571,8 @@ mod tests {
             settings_save_path: Some(file.0.clone()),
             ..Default::default()
         };
+        // 先关闭隐私确认，验证在设置里手动勾选后能随草稿保存为 true。
+        app.settings.translate_consent = false;
         app.open_settings();
         let mut h = harness_for(app);
         h.run();
@@ -4636,10 +4688,11 @@ mod tests {
 
     #[test]
     fn translate_button_is_disabled_until_configuration_is_complete() {
-        let app = Desktop {
+        let mut app = Desktop {
             text: "中文内容".into(),
             ..Default::default()
         };
+        app.settings.translate_provider = TranslateProvider::Off;
         let mut h = harness_for(app);
         h.run();
         let button = h.get_by_label("翻译");
@@ -4681,14 +4734,15 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("翻译线程应开始处理");
         h.run();
-        // 操作栏与译文区各有一个取消入口。
-        let cancel_buttons = h.get_all_by_label("取消翻译").count();
-        assert_eq!(cancel_buttons, 2);
+        // 翻译中顶部唯一按钮变为「取消翻译」，面板内不再重复取消入口。
+        h.get_by_label("译文 · 正在翻译…");
+        assert_eq!(h.get_all_by_label("取消翻译").count(), 1);
         assert!(h.query_by_label("复制译文").is_none());
-        h.get_all_by_label("取消翻译").next().unwrap().click();
+        h.get_by_label("取消翻译").click();
         h.run();
         assert_eq!(h.state().translate_state, TranslateState::Idle);
         assert!(h.query_by_label("取消翻译").is_none());
+        assert!(!h.get_by_label("翻译").accesskit_node().is_disabled());
         // 释放阻塞中的传输，迟到成功既不改状态也不产生失败提示。
         release_tx.send(()).unwrap();
         std::thread::sleep(Duration::from_millis(80));
@@ -4742,7 +4796,10 @@ mod tests {
             matches!(app.translate_state, TranslateState::Ready { .. })
         });
         h.run();
-        h.get_by_label("译文 · 谷歌翻译 → 英文");
+        h.get_by_label("重新翻译");
+        h.get_by_label("翻译对照");
+        h.get_by_label("原文");
+        h.get_by_label("译文");
         h.get_by_label("EN:中文内容");
         assert_eq!(*calls.lock().unwrap(), vec![vec!["中文内容".to_owned()]]);
         assert_eq!(h.state().text, "中文内容");
@@ -4774,5 +4831,223 @@ mod tests {
         h.get_by_label("隐私确认").scroll_to_me();
         h.run();
         h.get_by_label("我已知晓文字将发送至百度翻译");
+    }
+
+    #[test]
+    fn idle_view_has_no_translation_placeholder_and_top_translate_starts_job() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        // 默认谷歌服务 + 隐私确认默认开启：不进设置也能直接翻译。
+        assert_eq!(app.settings.translate_provider, TranslateProvider::Google);
+        assert!(app.settings.translate_consent);
+        let calls = enable_google_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.run();
+        // 空闲时编辑器整宽，不再有占位译文框、引导文字或「开始翻译」按钮。
+        assert!(h.query_by_label("开始翻译").is_none());
+        assert!(h.query_by_label("译文 · 谷歌翻译").is_none());
+        assert!(h.query_by_label("选择图片…").is_none());
+        assert!(!h.get_by_label("翻译").accesskit_node().is_disabled());
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        // 顶部第二位「翻译」发起翻译，完成后进入整宽对照表。
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        h.run();
+        h.get_by_label("翻译对照");
+        h.get_by_label("原文");
+        h.get_by_label("译文");
+        h.get_by_label("EN:中文内容");
+        h.get_by_label("编辑原文");
+        h.get_by_label("复制译文");
+        assert_eq!(h.get_all_by_label("重新翻译").count(), 1);
+        assert_eq!(h.state().text, "中文内容");
+        assert_eq!(*calls.lock().unwrap(), vec![vec!["中文内容".to_owned()]]);
+    }
+
+    #[test]
+    fn narrow_idle_keeps_editor_without_placeholder_pane() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let _calls = enable_google_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(theme::WINDOW_MIN[0], theme::WINDOW_MIN[1]));
+        h.run();
+        let editor = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        assert!(editor.width() > 250.0, "editor={editor:?}");
+        assert!(h.query_by_label("开始翻译").is_none());
+        assert!(h.query_by_label("译文 · 谷歌翻译").is_none());
+        let translate = h.get_by_label("翻译");
+        assert!(!translate.accesskit_node().is_disabled());
+        assert!(translate.rect().left() >= 0.0 && translate.rect().right() <= 420.0);
+    }
+
+    #[test]
+    fn narrow_failed_pane_stacks_below_editor_with_single_top_retry() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop::from_engine(true, Ok(fake_engine()));
+        app.text = "中文内容".into();
+        let _calls = enable_translation_with(&mut app, |_| Err(TranslateError::Unauthorized));
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(420.0, 560.0));
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Failed { .. })
+        });
+        h.run();
+        let editor = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        let pane = h.get_by_label("译文 · 百度翻译").rect();
+        assert!(
+            pane.top() >= editor.bottom(),
+            "editor={editor:?} pane={pane:?}"
+        );
+        h.get_by_label("翻译失败");
+        assert_eq!(h.get_all_by_label("重新翻译").count(), 1);
+        let retry = h.get_by_label("重新翻译").rect();
+        assert!(
+            retry.left() >= 0.0 && retry.right() <= 420.0 && retry.bottom() <= 560.0,
+            "retry={retry:?}"
+        );
+    }
+
+    #[test]
+    fn default_failed_pane_sits_beside_editor_with_single_top_retry() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop::from_engine(true, Ok(fake_engine()));
+        app.text = "中文内容".into();
+        let _calls = enable_translation_with(&mut app, |_| Err(TranslateError::Unauthorized));
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(
+            theme::WINDOW_DEFAULT[0],
+            theme::WINDOW_DEFAULT[1],
+        ));
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Failed { .. })
+        });
+        h.run();
+        let editor = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        let pane = h.get_by_label("译文 · 百度翻译").rect();
+        assert!(
+            pane.left() >= editor.right(),
+            "editor={editor:?} pane={pane:?}"
+        );
+        assert!(pane.right() <= theme::WINDOW_DEFAULT[0], "pane={pane:?}");
+        assert_eq!(h.get_all_by_label("重新翻译").count(), 1);
+        let retry = h.get_by_label("重新翻译").rect();
+        assert!(
+            retry.left() >= 0.0
+                && retry.right() <= theme::WINDOW_DEFAULT[0]
+                && retry.bottom() <= theme::WINDOW_DEFAULT[1],
+            "retry={retry:?}"
+        );
+    }
+
+    #[test]
+    fn default_settings_enable_translate_without_touching_settings() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let mut h = harness_for(app);
+        h.run();
+        // 不修改任何设置、不注入翻译替身：默认谷歌+默认隐私确认即可点击翻译。
+        assert!(!h.get_by_label("翻译").accesskit_node().is_disabled());
+        assert!(h.query_by_label("选择图片…").is_none());
+        assert!(h.query_by_label("开始翻译").is_none());
+        assert!(h.query_by_label("译文 · 谷歌翻译").is_none());
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+    }
+
+    #[test]
+    fn narrow_failure_keeps_retry_button_inside_window() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop::from_engine(true, Ok(fake_engine()));
+        app.text = "中文内容".into();
+        let _calls = enable_translation_with(&mut app, |_| Err(TranslateError::Unauthorized));
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(theme::WINDOW_MIN[0], theme::WINDOW_MIN[1]));
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Failed { .. })
+        });
+        h.run();
+        // 唯一的重试入口在顶部操作栏，最小窗口下也必须完整可点。
+        assert_eq!(h.get_all_by_label("重新翻译").count(), 1);
+        let retry = h.get_by_label("重新翻译").rect();
+        assert!(
+            retry.left() >= 0.0
+                && retry.top() >= 0.0
+                && retry.right() <= theme::WINDOW_MIN[0]
+                && retry.bottom() <= theme::WINDOW_MIN[1],
+            "重试按钮被裁切：{retry:?}"
+        );
+        assert_eq!(
+            h.state().operation_alerts.last().unwrap().body,
+            TranslateError::Unauthorized.message()
+        );
+    }
+
+    #[test]
+    fn find_from_compare_returns_to_editor_and_opens_search() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let _calls = enable_google_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        h.run();
+        h.get_by_label("翻译对照");
+        // 对照视图下没有查找栏：点击查找替换应先回到原文编辑并打开查找。
+        h.get_by_label("文字工具").click();
+        h.run();
+        h.get_by_label("查找替换").click();
+        h.run();
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert!(h.state().search.open);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        h.get_by_label("查找");
     }
 }
