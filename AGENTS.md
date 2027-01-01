@@ -38,7 +38,7 @@ TIANRUO_OCR_FIXTURE="$PWD/apps/desktop/tests/fixtures/ocr_sample.png" \
 cargo run --release -p tianruo-desktop   # 需要 ORT_DYLIB_PATH 与模型目录
 ```
 
-- 桌面 UI 测试为内联 `egui_kittest` 用例（`apps/desktop/src/main.rs` 测试段 + 各模块 `#[cfg(test)]`），用 `Harness::builder().allow_missing_glyphs().build_eframe(...)` 驱动真实 `eframe::App`。
+- 桌面 UI 用例位于 `apps/desktop/src/main.rs` 测试段、`ui_tests.rs` 与各模块 `#[cfg(test)]`；`test_support.rs` 集中维护公共辅助代码，用 `Harness::builder().allow_missing_glyphs().build_eframe(...)` 驱动真实 `eframe::App`。
 - 断言优先走可见文案 / AccessKit 标签；纯图标按钮必须同时提供 `widget_info`（无障碍名）与 Tooltip。
 - Linux 容器里没有 `onnxruntime.dll` 属正常；Windows-only 代码用 `cargo check --target x86_64-pc-windows-msvc` 保证编译，真实 GUI/框选/托盘需 Windows 实机按 `HANDOFF.md` 验收并写明「未在本机验证」。
 
