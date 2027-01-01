@@ -284,7 +284,11 @@ impl CompletionView {
     /// 空结果为 Warning，失败为 Danger；成功和取消不产生 Alert。
     pub fn alert(&self, has_text: bool) -> Option<AlertModel> {
         let (severity, title, mut body) = match self.kind {
-            OutcomeKind::Empty => (AlertSeverity::Warning, EMPTY_TITLE, EMPTY_BODY.to_owned()),
+            OutcomeKind::Empty => (
+                AlertSeverity::Warning,
+                EMPTY_TITLE,
+                format!("{EMPTY_TITLE}。{EMPTY_BODY}"),
+            ),
             OutcomeKind::Failure if self.source == CompletionSource::ImageRead => (
                 AlertSeverity::Danger,
                 READ_FAILURE_TITLE,
@@ -729,10 +733,9 @@ mod tests {
     }
 
     #[test]
-    fn layers_are_mutually_exclusive_idempotent_and_independent_of_history() {
+    fn layers_are_mutually_exclusive_and_idempotent() {
         assert_eq!(Layer::default(), Layer::None);
         let states = [Layer::None, Layer::Settings, Layer::Import];
-        let show_history = true;
         for from in states {
             for to in states {
                 let mut layer = from;
@@ -740,10 +743,8 @@ mod tests {
                 assert_eq!(layer, to);
                 layer.open(to);
                 assert_eq!(layer, to);
-                assert!(!(layer == Layer::Settings && layer == Layer::Import));
                 layer.close();
                 assert_eq!(layer, Layer::None);
-                assert!(show_history);
             }
         }
     }
@@ -842,16 +843,20 @@ mod tests {
     fn empty_completion_is_warning_and_never_danger() {
         let empty = result(&[]);
         let view = CompletionView::from_completion(Ok(&empty));
-        let alert = view.alert(false).unwrap();
-        assert_eq!(alert.severity, AlertSeverity::Warning);
-        assert_ne!(alert.severity, AlertSeverity::Danger);
-        assert_eq!(alert.title.as_deref(), Some("未识别到文字"));
-        assert_eq!(
-            alert.body,
-            "选区中可能没有清晰文字，或文字过小。请调整选区后重试。"
-        );
-        assert!(view.alert(true).unwrap().body.contains(RETAINED_TEXT));
-        assert!(alert.dismissible);
+        for has_text in [false, true] {
+            let alert = view.alert(has_text).unwrap();
+            assert_eq!(alert.severity, AlertSeverity::Warning);
+            assert_ne!(alert.severity, AlertSeverity::Danger);
+            assert_eq!(alert.title.as_deref(), Some("未识别到文字"));
+            assert!(alert.body.contains("未识别到文字"));
+            assert!(
+                alert
+                    .body
+                    .contains("选区中可能没有清晰文字，或文字过小。请调整选区后重试。")
+            );
+            assert_eq!(alert.body.contains("已有文本已保留。"), has_text);
+            assert!(alert.dismissible);
+        }
     }
 
     #[test]
