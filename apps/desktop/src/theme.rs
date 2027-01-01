@@ -232,6 +232,11 @@ pub fn style_dialog_title() -> TextStyle {
     TextStyle::Name("DialogTitle".into())
 }
 
+/// 快捷键键帽字体：沿用 Small 样式减 1 点的字号，并使用等宽字体。
+pub fn font_kbd(style: &egui::Style) -> FontId {
+    FontId::monospace(TextStyle::Small.resolve(style).size - 1.0)
+}
+
 /// 在原生窗口创建闭包中注入浅色主题；重复调用不会累积修改。
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Light);
@@ -475,6 +480,8 @@ mod tests {
         assert_eq!(style.text_styles[&egui::TextStyle::Heading].size, 17.0);
         assert_eq!(style.text_styles[&style_editor()].size, 15.0);
         assert_eq!(style.text_styles[&style_dialog_title()].size, 17.0);
+        assert_eq!(font_kbd(&style).size, 11.0);
+        assert_eq!(font_kbd(&style).family, FontFamily::Monospace);
     }
 
     #[test]

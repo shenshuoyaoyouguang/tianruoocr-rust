@@ -4,7 +4,7 @@ use eframe::egui::{self, Response, Stroke, Ui};
 /// 绘制等宽键帽并暴露按键文本；尺寸随主题等宽字体度量。
 #[allow(dead_code)] // T03B 消费。
 pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
-    let font = egui::FontId::monospace(egui::TextStyle::Small.resolve(ui.style()).size - 1.0);
+    let font = font_kbd(ui.style());
     egui::Frame::new()
         .fill(N100)
         .stroke(Stroke::new(1.0, BORDER))
