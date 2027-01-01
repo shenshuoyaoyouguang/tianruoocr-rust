@@ -6,8 +6,6 @@
 //! INTEGRATION(T04B)：接线时由唯一 record_history 入口读取两种时间；
 //! receive 只在成功且非空、非取消、非过期时写入，复制交给 copy_with_toast。
 
-#![allow(dead_code)] // T06B：W3 独立模块阶段尚未接线，接线时移除此临时允许。
-
 use std::{sync::Arc, time::Instant};
 use tianruo_core::OcrMetrics;
 use tianruo_windows_platform::LocalDateTime;

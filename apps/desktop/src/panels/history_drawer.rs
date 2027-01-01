@@ -2,13 +2,12 @@
 //!
 //! 调用方将宽度限制为 theme::DRAWER_WIDTH（288），并在窗口宽度不足 720 时
 //! 改用覆盖层；本模块不改变编辑区几何或 show_history。关闭入口由主窗口提供。
+//! 720 起与编辑卡片并排，560–719 覆盖工作区，420–559 在主题边距内整窗覆盖。
 //! 清空确认存于当前 Ui 的临时状态，三秒无操作自动收起，传入 now 可无等待测试。
 //! 条目默认收起操作，仅悬停、当前条目或键盘焦点在条目内时显示；摘要是有名称的
 //! 键盘入口，Tab 可继续进入显示出的按钮，焦点移到按钮后不会使其消失。
 //! INTEGRATION(T04B)：本模块只返回动作；主界面负责 copy_with_toast、载入后清
 //! pending/search、清空回执与 AdjustLimit 打开设置，不在渲染函数操作识别生命周期。
-
-#![allow(dead_code)] // T06B：W3 独立模块阶段尚未接线，接线时移除此临时允许。
 
 use crate::{
     history::{HistoryAction, HistoryEntry, format_duration, format_relative, summarize},
@@ -50,6 +49,9 @@ pub fn show(
 
     egui::Frame::new()
         .fill(theme::SURFACE)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .corner_radius(theme::R_MD)
+        .shadow(theme::SHADOW_CARD)
         .inner_margin(egui::Margin::same(theme::SPACE_3 as i8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
