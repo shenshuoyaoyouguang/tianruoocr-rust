@@ -210,3 +210,4 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | T05 最小追加 onnx/paddle 两个 initialize_runtime 入口，复用原初始化成功缓存与失败重试，不新增依赖、不改推理；T04B 在模型文件校验后显式调用并仅将此处错误分类为 Runtime，其余模型构建错误分类为 LoadFailed。禁止按错误文字猜测，补独立子进程与真实模型验证 | 主代理、T04B 接线预检 | T05、T04B、T09 |
 | 2027-01-01 | W4移除临时反馈占位后，允许T04B仅删除header.rs中的Placeholder/feedback_placeholder及其独有导入，以及action_bar.rs中仅被该占位构造的RetryLoad变体和main中对应失效分发；保留header/status_slot与正式操作栏布局、名称和动作。属于G4要求的过渡代码收口，不用allow(dead_code)或假引用保留 | T04B申请、主代理批准 | T04B、T03B、T06B、T09、独立审核 |
 | 2027-01-01 | T04B统一PillModel.detail含多行，允许header::status_slot局部截断视觉详情以维持固定48高，完整信息仍在原Tooltip与AccessKit；新增Busy/Failed多行回归。420失败反馈不得挤走原生空白编辑入口，保留原几何断言并在反馈区或main接线内约束高度/允许滚动，不以仅换Ready夹具掩盖 | T04B申请、主代理批准 | T04B、T03B、独立审核、T09 |
+| 2027-01-01 | G5 一致性审核发现键帽在组件内计算 Small 字号减 1；追加 theme::font_kbd(&egui::Style) -> FontId，将原有等宽字体与字号计算收回主题，保持默认 11 点及随 Small 样式调整的行为，并扩展原主题测试；不改变布局、依赖或 OCR 语义 | 一致性审核提出、主代理批准 | T01、T02、T09、最终验收 |
