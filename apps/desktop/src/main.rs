@@ -1611,6 +1611,116 @@ mod tests {
     }
 
     #[test]
+    fn settings_save_feedback_stays_visible_at_scrolled_narrow_footer() {
+        for fails in [false, true] {
+            let file = ModalFile::new("footer-save");
+            if fails {
+                std::fs::write(&file.0, b"block").unwrap();
+            }
+            let target = if fails {
+                file.0.join("settings.ini")
+            } else {
+                file.0.clone()
+            };
+            let mut app = Desktop {
+                settings_save_path: Some(target.clone()),
+                ..Default::default()
+            };
+            app.open_settings();
+            app.settings_draft.auto_copy = true;
+            let mut harness = harness_for(app);
+            let size = egui::vec2(420., 360.);
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            harness.set_size(size);
+            harness.run();
+            harness
+                .get_by_label("从旧版天若 OCR 导入检测参数…")
+                .scroll_to_me();
+            harness.run();
+            let save_before = harness.get_by_label("保存设置").rect();
+            let advanced = harness.get_by_label("从旧版天若 OCR 导入检测参数…").rect();
+            assert!(
+                viewport.contains_rect(advanced),
+                "正文已滚到底：{advanced:?}"
+            );
+            harness.get_by_label("保存设置").click();
+            harness.run();
+            let message = if fails {
+                assert!(!target.exists());
+                assert!(!harness.state().settings.auto_copy);
+                let status = harness.state_mut().settings_status.as_mut().unwrap();
+                assert!(status.starts_with("保存设置失败："));
+                // 长错误继续留在正文，不能改变底栏的高度或按钮位置。
+                status.push_str(&"详细写入错误。".repeat(200));
+                harness.run();
+                "保存失败，请查看上方原因"
+            } else {
+                assert!(harness.state().settings.auto_copy);
+                assert!(
+                    std::fs::read_to_string(&target)
+                        .unwrap()
+                        .contains("auto_copy=true")
+                );
+                "已保存，重启后生效"
+            };
+            let feedback = harness
+                .query_by_label(message)
+                .unwrap_or_else(|| panic!("固定底栏缺少保存回执：{message}"))
+                .rect();
+            assert!(
+                viewport.contains_rect(feedback),
+                "fails={fails}，反馈：{feedback:?}"
+            );
+            for label in ["保存设置", "取消", "恢复默认"] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    viewport.contains_rect(rect),
+                    "fails={fails}，{label}：{rect:?}"
+                );
+                assert!(feedback.bottom() <= rect.top(), "反馈与按钮不能重叠");
+            }
+            assert_eq!(harness.get_by_label("保存设置").rect(), save_before);
+            assert_eq!(harness.state().layer, state::Layer::Settings);
+            println!(
+                "fails={fails}; viewport={viewport:?}; feedback={feedback:?}; save={save_before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_preview_read_is_disabled_for_empty_or_whitespace_path() {
+        let mut app = Desktop::default();
+        app.open_import();
+        let mut harness = harness_for(app);
+        for path in ["", "   "] {
+            harness
+                .get_by_role(egui::accesskit::Role::TextInput)
+                .set_text_value_accesskit(path);
+            harness.run();
+            assert!(
+                harness
+                    .get_by_label("读取并预览")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            harness.get_by_label("读取并预览").click();
+            harness.run();
+            assert!(harness.state().legacy_preview.status.is_none());
+            assert!(harness.state().legacy_preview.error.is_none());
+        }
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .set_text_value_accesskit("my.Config");
+        harness.run();
+        assert!(
+            !harness
+                .get_by_label("读取并预览")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
     fn settings_warnings_are_retained_without_forcing_modal_and_capture_is_blocked() {
         let mut app = Desktop::default();
         app.accept_settings_report(Ok(settings::SettingsLoad {
@@ -1739,6 +1849,64 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run();
         assert_eq!(harness.state().layer, state::Layer::Import);
+    }
+
+    #[test]
+    fn modal_browse_actions_are_emitted_without_opening_native_dialogs() {
+        use panels::{legacy_modal, settings_modal};
+        let mut settings = Harness::builder()
+            .with_theme(egui::Theme::Light)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui,
+                 state: &mut (
+                    settings::Settings,
+                    Option<settings_modal::SettingsModalAction>,
+                )| {
+                    theme::apply(ui.ctx());
+                    if let Some(action) = settings_modal::show(
+                        ui.ctx(),
+                        &mut state.0,
+                        &settings::Settings::default(),
+                        &[],
+                        None,
+                    ) {
+                        state.1 = Some(action);
+                    }
+                },
+                (settings::Settings::default(), None),
+            );
+        settings.get_by_label("浏览…").click();
+        settings.run();
+        assert_eq!(
+            settings.state().1,
+            Some(settings_modal::SettingsModalAction::Browse)
+        );
+        let mut legacy = Harness::builder()
+            .with_theme(egui::Theme::Light)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui,
+                 state: &mut (
+                    String,
+                    legacy_config::Preview,
+                    Option<legacy_modal::LegacyModalAction>,
+                )| {
+                    theme::apply(ui.ctx());
+                    if let Some(action) =
+                        legacy_modal::show(ui.ctx(), &mut state.0, &state.1, OcrOptions::default())
+                    {
+                        state.2 = Some(action);
+                    }
+                },
+                (String::new(), legacy_config::Preview::default(), None),
+            );
+        legacy.get_by_label("浏览…").click();
+        legacy.run();
+        assert_eq!(
+            legacy.state().2,
+            Some(legacy_modal::LegacyModalAction::Browse)
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! 480 点设置模态；主窗口不足 560 点时留出两侧 12 点，表单上下排列。
 //! 只编辑草稿并返回动作，Desktop 校验成功后才保存；标题、底栏固定，正文滚动。
-//! INTEGRATION(T03B/T04B)：入口由 Desktop 接线；保存反馈暂放模态内状态区。
+//! INTEGRATION(T03B/T04B)：入口由 Desktop 接线；简短保存反馈固定在底栏，完整错误留在正文。
 
 use crate::{
     settings::{FieldError, Settings},
@@ -130,10 +130,11 @@ pub fn show(
                 .max_height(height)
                 .show(ui, |ui| {
                     padded(ui, |ui| {
-                        if let Some(status) = status {
+                        if let Some(status) = status.filter(|status| !status.starts_with("已保存"))
+                        {
                             ui.label(status);
                         }
-                        ui.heading("识别引擎");
+                        ui.label(egui::RichText::new("识别引擎").strong());
                         row(
                             ui,
                             compact,
@@ -211,7 +212,7 @@ pub fn show(
                             },
                         );
                         ui.separator();
-                        ui.heading("输出");
+                        ui.label(egui::RichText::new("输出").strong());
                         row(
                             ui,
                             compact,
@@ -229,12 +230,16 @@ pub fn show(
                             "自动复制时在末尾添加换行。",
                             false,
                             |ui| {
-                                ui.add_enabled_ui(draft.auto_copy, |ui| {
-                                    widgets::switch(
-                                        ui,
-                                        "自动复制时在末尾添加换行",
-                                        &mut draft.append_newline,
-                                    );
+                                ui.horizontal(|ui| {
+                                    // 设计稿的从属项缩进 48 点，由间距令牌派生。
+                                    ui.add_space(SPACE_6 * 2.0 - ui.spacing().item_spacing.x);
+                                    ui.add_enabled_ui(draft.auto_copy, |ui| {
+                                        widgets::switch(
+                                            ui,
+                                            "自动复制时在末尾添加换行",
+                                            &mut draft.append_newline,
+                                        );
+                                    });
                                 });
                             },
                         );
@@ -249,7 +254,7 @@ pub fn show(
                             },
                         );
                         ui.separator();
-                        ui.heading("数据");
+                        ui.label(egui::RichText::new("数据").strong());
                         row(
                             ui,
                             compact,
@@ -264,7 +269,7 @@ pub fn show(
                             },
                         );
                         ui.separator();
-                        ui.heading("高级");
+                        ui.label(egui::RichText::new("高级").strong());
                         if widgets::secondary_button(ui, "从旧版天若 OCR 导入检测参数…").clicked()
                         {
                             action = Some(Import);
@@ -272,14 +277,17 @@ pub fn show(
                     })
                 });
             footer(ui, |ui| {
-                ui.colored_label(
-                    TEXT_TERTIARY,
-                    if draft.dirty(saved) {
-                        "有未保存的修改"
-                    } else {
-                        "设置已与保存值同步"
-                    },
-                );
+                // 仅将有界的短反馈放到底栏，长错误不能挤走下一行按钮。
+                let (color, message) = match status {
+                    Some(message) if message.starts_with("已保存") => (SUCCESS_FG, message),
+                    Some(message) if message.starts_with("保存设置失败：") => {
+                        (DANGER_FG, "保存失败，请查看上方原因")
+                    }
+                    _ if !errors.is_empty() => (DANGER_FG, "请检查标出的设置项"),
+                    _ if draft.dirty(saved) => (WARN_FG, "有未保存的修改"),
+                    _ => (TEXT_TERTIARY, "设置已与保存值同步"),
+                };
+                ui.colored_label(color, message);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::primary_button(ui, "保存设置").clicked() {
                         action = Some(Save);

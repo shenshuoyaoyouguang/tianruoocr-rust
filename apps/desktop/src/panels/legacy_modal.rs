@@ -62,7 +62,13 @@ pub fn show(
                             if widgets::secondary_button(ui, "浏览…").clicked() {
                                 action = Some(Browse);
                             }
-                            if widgets::secondary_button(ui, "读取并预览").clicked() {
+                            if ui
+                                .add_enabled_ui(!path.trim().is_empty(), |ui| {
+                                    widgets::secondary_button(ui, "读取并预览")
+                                })
+                                .inner
+                                .clicked()
+                            {
                                 action = Some(Read);
                             }
                         });
@@ -77,14 +83,17 @@ pub fn show(
                         if action != Some(PathChanged)
                             && let Some(comparison) = preview.comparison(current)
                         {
-                            ui.label(format!(
-                                "已解析 {} 项检测参数",
-                                comparison
-                                    .parameters
-                                    .iter()
-                                    .filter(|row| row.old_value.is_some())
-                                    .count()
-                            ));
+                            ui.colored_label(
+                                SUCCESS_FG,
+                                format!(
+                                    "已解析 {} 项检测参数",
+                                    comparison
+                                        .parameters
+                                        .iter()
+                                        .filter(|row| row.old_value.is_some())
+                                        .count()
+                                ),
+                            );
                             egui::Frame::new()
                                 .fill(N25)
                                 .stroke(egui::Stroke::new(1.0, BORDER))
@@ -93,7 +102,7 @@ pub fn show(
                                 .show(ui, |ui| {
                                     for row in comparison.parameters {
                                         ui.monospace(row.key);
-                                        ui.label(format!(
+                                        let text = format!(
                                             "旧值：{} → 应用后：{}{}",
                                             row.old_value.as_deref().unwrap_or("未提供"),
                                             row.applied_value,
@@ -102,17 +111,29 @@ pub fn show(
                                             } else {
                                                 ""
                                             }
-                                        ));
+                                        );
+                                        if row.adjusted_by_limit {
+                                            ui.label(
+                                                egui::RichText::new(text)
+                                                    .color(WARN_FG)
+                                                    .background_color(WARN_BG),
+                                            );
+                                        } else {
+                                            ui.label(text);
+                                        }
                                     }
                                     if let Some(config) = preview.config
                                         && let (Some(old), Some(limit)) =
                                             (config.det_limit_side_len, config.detection_limit())
                                     {
-                                        ui.label(if old != limit {
+                                        let text = if old != limit {
                                             format!("检测边长：旧版 {old}，已调整为上限 {limit}")
                                         } else {
                                             format!("检测边长：{limit}")
-                                        });
+                                        };
+                                        ui.label(egui::RichText::new(text).color(
+                                            if old != limit { WARN_FG } else { TEXT_PRIMARY },
+                                        ));
                                     }
                                 });
                         }
