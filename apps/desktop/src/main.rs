@@ -4,6 +4,7 @@
 )]
 
 mod capture;
+mod clipboard;
 mod editor;
 mod history;
 mod image_load;
@@ -156,6 +157,8 @@ struct Desktop {
     settings_errors: Vec<settings::FieldError>,
     #[cfg(test)]
     settings_save_path: Option<PathBuf>,
+    #[cfg(test)]
+    clipboard_failure: Option<clipboard::CopyError>,
     toast: widgets::ToastState,
     settings_status: Option<String>,
     legacy_path: String,
@@ -200,6 +203,8 @@ impl Default for Desktop {
             settings_errors: Vec::new(),
             #[cfg(test)]
             settings_save_path: None,
+            #[cfg(test)]
+            clipboard_failure: None,
             toast: widgets::ToastState::default(),
             settings_status: None,
             legacy_path: String::new(),
@@ -530,8 +535,16 @@ impl Desktop {
     }
 
     fn operation_failed(&mut self, message: String) {
+        self.push_operation_alert(state::AlertSeverity::Danger, message);
+    }
+
+    fn operation_warning(&mut self, message: String) {
+        self.push_operation_alert(state::AlertSeverity::Warning, message);
+    }
+
+    fn push_operation_alert(&mut self, severity: state::AlertSeverity, message: String) {
         self.operation_alerts.push(state::AlertModel {
-            severity: state::AlertSeverity::Danger,
+            severity,
             title: None,
             body: message,
             mono_paths: Vec::new(),
@@ -606,13 +619,41 @@ impl Desktop {
         }
     }
 
-    /// 所有复制入口复用同一回执，字符数按实际写入剪贴板的内容计算。
-    fn copy_with_toast(&mut self, ctx: &egui::Context, text: &str) {
-        ctx.copy_text(text.to_owned());
-        self.toast.show_kind(
-            widgets::ToastKind::Success,
-            format!("已复制 {} 个字符", text.chars().count()),
-        );
+    /// 所有复制入口的唯一出口：成功显示统一短提示，失败按来源给出横幅。
+    /// 字符数按实际写入剪贴板的内容计算；提示只包含原因和下一步，不回显识别文本。
+    fn copy_with_feedback(&mut self, ctx: &egui::Context, text: &str, auto: bool) -> bool {
+        match self.write_clipboard(ctx, text) {
+            Ok(()) => {
+                self.toast.show_kind(
+                    widgets::ToastKind::Success,
+                    format!("已复制 {} 个字符", text.chars().count()),
+                );
+                true
+            }
+            Err(error) if auto => {
+                self.operation_warning(format!(
+                    "自动复制失败：{error}。识别结果已保留在编辑区，可点击「复制全部」手动复制。"
+                ));
+                false
+            }
+            Err(error) => {
+                self.operation_failed(format!("复制失败：{error}。"));
+                false
+            }
+        }
+    }
+
+    fn write_clipboard(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+    ) -> Result<(), clipboard::CopyError> {
+        #[cfg(test)]
+        if let Some(error) = self.clipboard_failure {
+            // 测试注入写入失败，不产生成功的复制输出。
+            return Err(error);
+        }
+        clipboard::write_text(ctx, text)
     }
 
     /// 所有主窗口动作集中接线，后续反馈、历史和模态只替换对应分支。
@@ -626,9 +667,11 @@ impl Desktop {
         match action {
             Some(Action::Capture) => self.start_capture(ctx, frame),
             Some(Action::PickImage) => self.pick_image(),
-            Some(Action::CopyAll) => self.copy_with_toast(ctx, &self.text.clone()),
+            Some(Action::CopyAll) => {
+                self.copy_with_feedback(ctx, &self.text.clone(), false);
+            }
             Some(Action::CopyMerged) => {
-                self.copy_with_toast(ctx, &tianruo_core::merge_lines(&self.text))
+                self.copy_with_feedback(ctx, &tianruo_core::merge_lines(&self.text), false);
             }
             Some(Action::Merge) => self.merge_text(),
             Some(Action::Find) => self.search.open = !self.search.open,
@@ -785,7 +828,7 @@ impl Desktop {
             Some(HistoryAction::Copy(index)) => {
                 if let Some(entry) = self.history.iter().rev().nth(index) {
                     let text = Arc::clone(&entry.text);
-                    self.copy_with_toast(ctx, &text);
+                    self.copy_with_feedback(ctx, &text, false);
                 }
             }
             Some(HistoryAction::Load(index)) => {
@@ -1109,7 +1152,7 @@ impl Desktop {
         match completion {
             Ok(result) => {
                 if let Some(text) = self.receive(result) {
-                    self.copy_with_toast(ctx, &text);
+                    self.copy_with_feedback(ctx, &text, true);
                 }
             }
             Err(TryRecvError::Disconnected) => {
@@ -2909,6 +2952,127 @@ mod tests {
     }
 
     #[test]
+    fn auto_copy_repeats_for_identical_results_and_uses_merged_editor_text() {
+        let mut app = Desktop::default();
+        app.settings.auto_copy = true;
+        app.settings.merge_lines = true;
+        app.settings.append_newline = true;
+        for generation in 1..=2 {
+            app.pending = Some(Generation(generation));
+            assert_eq!(
+                app.receive(result(generation, "天\n若")).as_deref(),
+                Some("天若\n")
+            );
+        }
+        assert_eq!(app.text, "天若");
+        assert_eq!(history_texts(&app), ["天若", "天若"]);
+    }
+
+    #[test]
+    fn auto_copy_applies_to_dropped_and_picked_images_once() {
+        let mut dropped = Desktop::from_engine(true, Ok(fake_engine()));
+        dropped.settings.auto_copy = true;
+        let mut harness = harness_for(dropped);
+        harness.run();
+        drop_file(&mut harness, &test_png());
+        assert_eq!(pump_copy_until_text(&mut harness, "250"), ["250"]);
+        assert_eq!(history_texts(harness.state()), ["250"]);
+
+        let mut picked = Desktop::from_engine(true, Ok(fake_engine()));
+        picked.settings.auto_copy = true;
+        let mut harness = harness_for(picked);
+        harness.run();
+        harness.state_mut().on_pick_image(Ok(Some(test_png())));
+        assert_eq!(pump_copy_until_text(&mut harness, "250"), ["250"]);
+        assert_eq!(history_texts(harness.state()), ["250"]);
+    }
+
+    #[test]
+    fn auto_copy_failure_keeps_result_and_reports_warning_without_echoing_text() {
+        for error in [
+            clipboard::CopyError::Occupied,
+            clipboard::CopyError::Unavailable,
+        ] {
+            let mut app = Desktop::from_engine(true, Ok(stub_engine(text_result("机密识别内容"))));
+            app.settings.auto_copy = true;
+            app.clipboard_failure = Some(error);
+            let mut harness = harness_for(app);
+            harness.run();
+            harness.state_mut().begin_request();
+            harness
+                .state_mut()
+                .submit_image(ImageInput::from_rgb8(1, 1, vec![7; 3]).unwrap());
+            let mut copied = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                harness.step();
+                copied.extend(copied_text(&harness));
+                if harness.state().pending.is_none() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                thread::yield_now();
+            }
+            harness.run_steps(2);
+            copied.extend(copied_text(&harness));
+            assert!(copied.is_empty());
+            assert_eq!(harness.state().text, "机密识别内容");
+            assert_eq!(history_texts(harness.state()), ["机密识别内容"]);
+            assert!(
+                harness
+                    .state()
+                    .toast
+                    .visible_at(std::time::Instant::now())
+                    .is_none()
+            );
+            let alerts = &harness.state().operation_alerts;
+            assert_eq!(alerts.len(), 1);
+            assert_eq!(alerts[0].severity, state::AlertSeverity::Warning);
+            assert!(alerts[0].dismissible);
+            assert_eq!(
+                alerts[0].body,
+                format!(
+                    "自动复制失败：{error}。识别结果已保留在编辑区，可点击「复制全部」手动复制。"
+                )
+            );
+            assert!(!alerts[0].body.contains("机密"));
+            harness.state_mut().clipboard_failure = None;
+            assert_eq!(
+                click_and_collect_copy(&mut harness, "复制全部"),
+                ["机密识别内容"]
+            );
+            harness.get_by_label("已复制 6 个字符");
+        }
+    }
+
+    #[test]
+    fn manual_copy_failure_reports_danger_without_echoing_text_or_success_toast() {
+        for error in [
+            clipboard::CopyError::Occupied,
+            clipboard::CopyError::Unavailable,
+        ] {
+            let mut app = Desktop::from_engine(true, Ok(fake_engine()));
+            app.text = "私密正文".into();
+            app.clipboard_failure = Some(error);
+            let mut harness = harness_for(app);
+            harness.run();
+            assert!(click_and_collect_copy(&mut harness, "复制全部").is_empty());
+            assert!(
+                harness
+                    .state()
+                    .toast
+                    .visible_at(std::time::Instant::now())
+                    .is_none()
+            );
+            let alerts = &harness.state().operation_alerts;
+            assert_eq!(alerts.len(), 1);
+            assert_eq!(alerts[0].severity, state::AlertSeverity::Danger);
+            assert_eq!(alerts[0].body, format!("复制失败：{error}。"));
+            assert!(!alerts[0].body.contains("私密正文"));
+        }
+    }
+
+    #[test]
     fn cancel_button_keeps_text_and_history_ignores_late_result_and_accepts_new_drop() {
         let (started, wait_started) = mpsc::channel();
         let (release, wait_release) = mpsc::channel();
@@ -3045,6 +3209,7 @@ mod tests {
             assert_eq!(app.text, "已有编辑");
             assert!(app.history.is_empty());
             assert_eq!(app.pending, None);
+            assert!(app.toast.visible_at(std::time::Instant::now()).is_none());
         }
         app.pending = Some(Generation(4));
         assert_eq!(app.receive(result(4, "成功")).as_deref(), Some("成功"));

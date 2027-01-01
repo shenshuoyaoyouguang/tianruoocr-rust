@@ -6,7 +6,7 @@
 //! 清空确认存于当前 Ui 的临时状态，三秒无操作自动收起，传入 now 可无等待测试。
 //! 条目默认收起操作，仅悬停、当前条目或键盘焦点在条目内时显示；摘要是有名称的
 //! 键盘入口，Tab 可继续进入显示出的按钮，焦点移到按钮后不会使其消失。
-//! INTEGRATION(T04B)：本模块只返回动作；主界面负责 copy_with_toast、载入后清
+//! INTEGRATION(T04B)：本模块只返回动作；主界面负责 copy_with_feedback、载入后清
 //! pending/search、清空回执与 AdjustLimit 打开设置，不在渲染函数操作识别生命周期。
 
 use crate::{

@@ -3166,6 +3166,7 @@ version = "0.1.0"
 name = "tianruo-desktop"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui_kittest",
  "global-hotkey",

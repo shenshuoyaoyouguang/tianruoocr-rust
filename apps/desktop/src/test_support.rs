@@ -180,6 +180,32 @@ pub(crate) fn click_and_collect_copy(
     copied
 }
 
+/// 推进界面直到识别文本落到编辑区且请求结束，收集期间输出到剪贴板的全部内容。
+pub(crate) fn pump_copy_until_text(
+    harness: &mut Harness<'_, Desktop>,
+    expected: &str,
+) -> Vec<String> {
+    let mut copied = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        harness.step();
+        copied.extend(copied_text(harness));
+        if harness.state().text == expected && harness.state().pending.is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for recognized text"
+        );
+        std::thread::yield_now();
+    }
+    for _ in 0..3 {
+        harness.step();
+        copied.extend(copied_text(harness));
+    }
+    copied
+}
+
 pub(crate) fn failure(generation: u64) -> OcrCompletion {
     OcrCompletion {
         generation: Generation(generation),

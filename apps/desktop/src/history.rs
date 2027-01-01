@@ -4,7 +4,7 @@
 //! push_back/pop_front 的 VecDeque，应反向收集后显示，并按 len - 1 - i 取回条目。
 //! 相对时间先判断不足一分钟，再按本地日历区分今天、昨天与更早日期。
 //! INTEGRATION(T04B)：接线时由唯一 record_history 入口读取两种时间；
-//! receive 只在成功且非空、非取消、非过期时写入，复制交给 copy_with_toast。
+//! receive 只在成功且非空、非取消、非过期时写入，复制交给 copy_with_feedback。
 
 use std::{sync::Arc, time::Instant};
 use tianruo_core::OcrMetrics;
