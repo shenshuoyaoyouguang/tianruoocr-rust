@@ -1,15 +1,11 @@
-//! 主窗口头部与过渡反馈区，只接收视图数据，不读取识别引擎。
-use super::action_bar::{Action, Breakpoint};
+//! 主窗口头部，只接收视图数据，不读取识别引擎。
+use super::action_bar::Breakpoint;
 use crate::{
     state::{PillModel, PillStatus},
     theme::*,
-    widgets::{
-        button::ghost_button,
-        pill::{PillState, status_pill},
-    },
+    widgets::pill::{PillState, status_pill},
 };
 use eframe::egui::{self, Ui};
-use std::path::Path;
 
 /// 品牌与状态的固定高度头部；中窄屏隐藏模型详情。
 pub fn header(ui: &mut Ui, model: &PillModel, breakpoint: Breakpoint) {
@@ -55,7 +51,6 @@ pub fn header(ui: &mut Ui, model: &PillModel, breakpoint: Breakpoint) {
 
 /// 唯一状态绘制入口；引擎阶段到视图数据的转换由调用方负责。
 fn status_slot(ui: &mut Ui, model: &PillModel, breakpoint: Breakpoint) {
-    // INTEGRATION(T04B): 直接传入统一 FeedbackModel.pill，不需要改动本槽位。
     let state = match model.status {
         PillStatus::Ready => PillState::Ready,
         PillStatus::Busy => PillState::Busy,
@@ -63,51 +58,17 @@ fn status_slot(ui: &mut Ui, model: &PillModel, breakpoint: Breakpoint) {
         PillStatus::Error => PillState::Error,
         PillStatus::Neutral => PillState::Neutral,
     };
-    status_pill(
-        ui,
-        state,
-        &model.label,
-        model.detail.as_deref(),
-        breakpoint != Breakpoint::Wide,
-    );
-}
-
-/// 旧反馈所需的只读数据，避免面板依赖 Desktop 或旧引擎阶段。
-pub struct Placeholder<'a> {
-    pub queued_path: Option<&'a Path>,
-    pub show_retry: bool,
-    pub capture_available: bool,
-    pub warnings: &'a [String],
-    pub error: Option<&'a str>,
-}
-
-/// 兼容现有警告、错误和重试入口；反馈内部由 T04B 在下一波替换。
-pub fn feedback_placeholder(ui: &mut Ui, model: Placeholder<'_>) -> Option<Action> {
-    // INTEGRATION(T04B): 将整个占位调用替换为 panels::feedback::area。
-    let mut action = None;
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(SPACE_4 as i8, 0))
-        .show(ui, |ui| {
-            if let Some(path) = model.queued_path {
-                ui.label(format!("等待识别：{}", path.display()));
-            }
-            if model.show_retry && ghost_button(ui, "重试加载模型").clicked() {
-                action = Some(Action::RetryLoad);
-            }
-            if cfg!(windows) && !model.capture_available {
-                ui.colored_label(
-                    WARN_FG,
-                    "当前进程未处于 Per-Monitor V2 DPI 模式，截图已禁用",
-                );
-            }
-            for warning in model.warnings {
-                ui.colored_label(WARN_FG, warning);
-            }
-            if let Some(error) = model.error {
-                ui.colored_label(DANGER_FG, error);
-            }
-        });
-    action
+    ui.scope(|ui| {
+        // 长详情和显式换行均不能撑高固定头部；完整说明仍由胶囊暴露给提示和无障碍。
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        status_pill(
+            ui,
+            state,
+            &model.label,
+            model.detail.as_deref(),
+            breakpoint != Breakpoint::Wide,
+        );
+    });
 }
 
 #[cfg(test)]
@@ -118,30 +79,44 @@ mod tests {
     #[test]
     fn header_has_frozen_height_at_all_breakpoints() {
         for breakpoint in [Breakpoint::Wide, Breakpoint::Medium, Breakpoint::Narrow] {
-            let mut harness = Harness::builder()
-                .allow_missing_glyphs()
-                .with_theme(egui::Theme::Light)
-                .build_ui_state(
-                    move |ui, height| {
-                        crate::theme::apply(ui.ctx());
-                        ui.set_style(ui.ctx().global_style());
-                        let model = PillModel {
-                            status: PillStatus::Ready,
-                            label: "就绪".into(),
-                            detail: Some("PP-OCRv6 Small".into()),
-                        };
-                        *height = ui
-                            .scope(|ui| header(ui, &model, breakpoint))
-                            .response
-                            .rect
-                            .height();
-                    },
-                    0.0,
-                );
-            harness.run();
-            assert_eq!(*harness.state(), HEADER_H);
-            harness.get_by_label("天若 OCR");
-            harness.get_by_label("就绪 PP-OCRv6 Small");
+            for (status, label, detail) in [
+                (PillStatus::Ready, "就绪", "PP-OCRv6 Small"),
+                (
+                    PillStatus::Busy,
+                    "正在识别…",
+                    "PP-OCRv6 均衡 small · 本地 CPU · 自动线程\n正在识别新图片，请稍候…\n已有文本已保留。",
+                ),
+                (
+                    PillStatus::Error,
+                    "模型未加载",
+                    "PP-OCRv6 均衡 small · 本地 CPU · 2 线程\n已有文本已保留。",
+                ),
+            ] {
+                let mut harness = Harness::builder()
+                    .allow_missing_glyphs()
+                    .with_theme(egui::Theme::Light)
+                    .build_ui_state(
+                        move |ui, height| {
+                            crate::theme::apply(ui.ctx());
+                            ui.set_style(ui.ctx().global_style());
+                            let model = PillModel {
+                                status,
+                                label: label.into(),
+                                detail: Some(detail.into()),
+                            };
+                            *height = ui
+                                .scope(|ui| header(ui, &model, breakpoint))
+                                .response
+                                .rect
+                                .height();
+                        },
+                        0.0,
+                    );
+                harness.run_steps(3);
+                assert_eq!(*harness.state(), HEADER_H);
+                harness.get_by_label("天若 OCR");
+                harness.get_by_label(&format!("{label} {detail}"));
+            }
         }
     }
 }

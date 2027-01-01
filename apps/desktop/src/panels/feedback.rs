@@ -1,6 +1,7 @@
 //! 将 `state::FeedbackModel` 映射为现有组件，不推导生命周期或修改业务数据。
 //!
 //! 头部面板负责唯一状态胶囊；此处仅 busy && can_cancel 显示取消入口。
+//! 就绪时保留手动重载入口；错误提示已有重载动作时不重复绘制。
 //! 有确定百分比时绘制 2px 进度条，否则忙碌状态由头部胶囊表达。
 //! 提示默认按模型顺序显示两条，其余通过“还有 N 条”展开，关闭动作保留原索引。
 //! 余下提示的开合由独立 egui 状态保存；识别错误正文第一行之后
@@ -44,6 +45,25 @@ pub fn area(
     let mut action = None;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = theme::SPACE_2;
+        if !model.busy
+            && matches!(
+                model.pill.status,
+                crate::state::PillStatus::Ready | crate::state::PillStatus::Neutral
+            )
+            && !model
+                .alerts
+                .iter()
+                .any(|alert| alert.actions.contains(&AlertAction::RetryLoad))
+            && widgets::button(
+                ui,
+                "重试加载模型",
+                widgets::ButtonKind::Ghost,
+                widgets::ButtonSize::Sm,
+            )
+            .clicked()
+        {
+            action = Some(FeedbackAction::RetryLoad);
+        }
         if model.busy
             && model.can_cancel
             && widgets::button(
@@ -248,6 +268,20 @@ mod tests {
             assert!(h.query_by_label(label).is_none());
             assert!(h.query_by_label("PP-OCRv6 small").is_none());
         }
+    }
+
+    #[test]
+    fn feedback_manual_reload_is_available_when_ready_and_hidden_while_busy() {
+        let mut ready = harness(model());
+        ready.run();
+        ready.get_by_label("重试加载模型").click();
+        ready.run_steps(1);
+        assert_eq!(ready.state().action, Some(FeedbackAction::RetryLoad));
+        let mut busy_model = model();
+        busy_model.busy = true;
+        let mut busy = harness(busy_model);
+        busy.run();
+        assert!(busy.query_by_label("重试加载模型").is_none());
     }
 
     #[test]
