@@ -31,6 +31,8 @@ TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small c
 
 主窗口常驻“截图识别”“选择图片…”和“复制全部”；“合并复制”“合并断行”“查找替换”位于“文字工具”，历史和设置靠右。720/600 宽度使用一排，420 宽度分两排，截图快捷键通过悬停提示显示。
 
+页头背景铺满窗口宽度；空白编辑区的说明、编辑入口和按钮作为紧凑的一组居中，随窗口高度整体移动。
+
 Windows 的正常发行构建（`--release`）使用 GUI 子系统，直接打开 `tianruo-desktop.exe` 时不再额外弹出终端窗口。调试构建（不加 `--release`）和测试程序保留终端输出，便于排查问题。
 
 On Windows, the desktop, benchmark and tests require the x64 CPU ONNX Runtime (1.31 or newer). Set `ORT_DYLIB_PATH` to the full path of `onnxruntime.dll`, or place the DLL beside the executable. If it is missing or incompatible, replace it at that path and click **重试加载模型**. Both Windows workflows use [the same verified 1.31.0 download](tools/ci/setup-onnxruntime.ps1).
