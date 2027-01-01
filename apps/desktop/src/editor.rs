@@ -74,17 +74,21 @@ impl Desktop {
         self.text = tianruo_core::merge_lines(&self.text);
         self.pending = None;
         self.search.reset();
+        self.invalidate_translation();
     }
 
     fn replace(&mut self, all: bool) -> Option<CCursorRange> {
-        let search = &mut self.search;
-        let selection = match search.selected {
-            Some(range) if !range.is_empty() && range.slice_str(&self.text) == search.query => {
+        let selection = match self.search.selected {
+            Some(range)
+                if !range.is_empty() && range.slice_str(&self.text) == self.search.query =>
+            {
                 range
             }
-            _ => search.next(&self.text)?,
+            _ => self.search.next(&self.text)?,
         };
         self.pending = None;
+        self.invalidate_translation();
+        let search = &mut self.search;
         if all {
             self.text = self.text.replace(&search.query, &search.replacement);
             search.reset();
@@ -212,6 +216,7 @@ impl Desktop {
             if output.response.changed() {
                 self.pending = None;
                 self.search.reset();
+                self.invalidate_translation();
             } else if let Some(range) = selection {
                 output.state.cursor.set_char_range(Some(range));
                 output.state.store(ui.ctx(), output.response.id);

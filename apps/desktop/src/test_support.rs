@@ -5,8 +5,12 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tianruo_core::{OcrBackend, OcrError, OcrResult, Point, TextBlock};
+use tianruo_translate::{
+    TranslateError, TranslateProvider, TranslateRequest, TranslateTarget, Translated, Translator,
+};
 
 impl Desktop {
     /// 仅供迁移旧断言读取当前问题；生产界面仍消费有类别的快照。
@@ -310,4 +314,91 @@ pub(crate) fn fixture_app() -> Desktop {
     await_engine(&mut app);
     assert!(matches!(app.phase, EnginePhase::Ready), "{:?}", app.issue());
     app
+}
+
+type Responder = Box<dyn FnMut(&[String]) -> Result<Vec<String>, TranslateError> + Send>;
+
+/// 记录每次调用并返回逐段加前缀的翻译替身。
+pub(crate) struct FakeTranslator {
+    calls: Arc<Mutex<Vec<Vec<String>>>>,
+    respond: Responder,
+}
+
+impl Translator for FakeTranslator {
+    fn translate(
+        &mut self,
+        request: &TranslateRequest,
+        _cancel: &tianruo_translate::CancelFlag,
+    ) -> Result<Translated, TranslateError> {
+        self.calls.lock().unwrap().push(request.texts.clone());
+        (self.respond)(&request.texts).map(|texts| Translated { texts })
+    }
+}
+
+/// 让桌面处于可翻译状态并注入「前缀 + 原文」替身；返回每次请求的文本记录。
+pub(crate) fn enable_translation(
+    app: &mut Desktop,
+    prefix: &'static str,
+) -> Arc<Mutex<Vec<Vec<String>>>> {
+    enable_translation_with(app, move |texts| {
+        Ok(texts.iter().map(|text| format!("{prefix}{text}")).collect())
+    })
+}
+
+/// 让桌面处于默认的谷歌翻译可用状态并注入替身；不需要 AppID 与密钥。
+pub(crate) fn enable_google_translation(
+    app: &mut Desktop,
+    prefix: &'static str,
+) -> Arc<Mutex<Vec<Vec<String>>>> {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    app.settings.translate_provider = TranslateProvider::Google;
+    app.settings.translate_target = TranslateTarget::Auto;
+    app.settings.translate_consent = true;
+    app.settings.translate_app_id.clear();
+    app.translate_secret = None;
+    app.test_translator = Some(Box::new(FakeTranslator {
+        calls: Arc::clone(&calls),
+        respond: Box::new(move |texts| {
+            Ok(texts.iter().map(|text| format!("{prefix}{text}")).collect())
+        }),
+    }));
+    calls
+}
+
+/// 与 [`enable_translation`] 相同，但由调用方编排每次返回或失败。
+pub(crate) fn enable_translation_with(
+    app: &mut Desktop,
+    respond: impl FnMut(&[String]) -> Result<Vec<String>, TranslateError> + Send + 'static,
+) -> Arc<Mutex<Vec<Vec<String>>>> {
+    app.settings.translate_provider = TranslateProvider::Baidu;
+    app.settings.translate_target = TranslateTarget::Auto;
+    app.settings.translate_app_id = "2026010100000001".into();
+    app.settings.translate_consent = true;
+    app.translate_secret = Some("test-secret".into());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    app.test_translator = Some(Box::new(FakeTranslator {
+        calls: Arc::clone(&calls),
+        respond: Box::new(respond),
+    }));
+    calls
+}
+
+/// 不驱动界面，直接轮询翻译工作线程直到条件满足。
+pub(crate) fn wait_translate(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    ready: impl Fn(&Desktop) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        app.poll_translate(ctx);
+        if ready(app) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for translation state"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }

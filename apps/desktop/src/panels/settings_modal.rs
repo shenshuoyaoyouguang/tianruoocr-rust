@@ -9,6 +9,7 @@ use crate::{
 };
 use eframe::egui;
 use tianruo_paddle_ocr::ModelSize;
+use tianruo_translate::{TranslateProvider, TranslateTarget};
 
 /// 由 Desktop 处理的设置操作；恢复默认只替换草稿。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,19 @@ pub enum SettingsModalAction {
     Reset,
     Import,
     Browse,
+    TestTranslate,
+    ClearSecret,
+}
+
+/// 设置窗口的密钥草稿：输入值不进入 `Settings`，只写凭据管理器。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecretDraft {
+    /// 本次新输入的密钥；空串表示不修改已存值。
+    pub input: String,
+    /// 凭据管理器中是否已有密钥。
+    pub saved: bool,
+    /// 用户点击了「清除密钥」，保存后生效。
+    pub clear: bool,
 }
 
 /// 共用模态外壳；忽略遮罩点击，只接受关闭按钮或 Esc。
@@ -90,6 +104,14 @@ pub(super) fn footer<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) 
         .inner
 }
 
+/// 翻译相关状态就近显示在密钥行下方，避免滚动后看不到结果。
+pub(crate) fn is_translate_status(status: &str) -> bool {
+    status.starts_with("测试翻译")
+        || status.starts_with("翻译连接")
+        || status.starts_with("正在测试翻译")
+        || status.starts_with("保存设置后将清除已存密钥")
+}
+
 fn field_error(ui: &mut egui::Ui, errors: &[FieldError], field: &str) {
     for error in errors.iter().filter(|error| error.field == field) {
         ui.colored_label(DANGER_FG, &error.message);
@@ -112,6 +134,7 @@ pub fn show(
     ctx: &egui::Context,
     draft: &mut Settings,
     saved: &Settings,
+    secret: &mut SecretDraft,
     errors: &[FieldError],
     status: Option<&str>,
 ) -> Option<SettingsModalAction> {
@@ -130,8 +153,9 @@ pub fn show(
                 .max_height(height)
                 .show(ui, |ui| {
                     padded(ui, |ui| {
-                        if let Some(status) = status.filter(|status| !status.starts_with("已保存"))
-                        {
+                        if let Some(status) = status.filter(|status| {
+                            !status.starts_with("已保存") && !is_translate_status(status)
+                        }) {
                             ui.label(status);
                         }
                         ui.label(egui::RichText::new("识别引擎").strong());
@@ -251,6 +275,162 @@ pub fn show(
                             false,
                             |ui| {
                                 widgets::switch(ui, "识别后自动合并断行", &mut draft.merge_lines);
+                            },
+                        );
+                        ui.separator();
+                        ui.label(egui::RichText::new("翻译").strong());
+                        row(
+                            ui,
+                            compact,
+                            "翻译服务",
+                            "启用后文字会发送到所选服务；谷歌为免密钥的非官方接口，可能限流或变更。",
+                            false,
+                            |ui| {
+                                let mut selected = TranslateProvider::ALL
+                                    .iter()
+                                    .position(|provider| *provider == draft.translate_provider)
+                                    .unwrap_or(1);
+                                widgets::segmented(
+                                    ui,
+                                    "翻译服务",
+                                    &mut selected,
+                                    [
+                                        widgets::Segment {
+                                            title: "关闭",
+                                            detail: "off",
+                                        },
+                                        widgets::Segment {
+                                            title: "谷歌",
+                                            detail: "google",
+                                        },
+                                        widgets::Segment {
+                                            title: "百度",
+                                            detail: "baidu",
+                                        },
+                                    ],
+                                );
+                                draft.translate_provider = TranslateProvider::ALL[selected];
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "目标语言",
+                            "自动：中文翻成英文，其它语言翻成中文。",
+                            false,
+                            |ui| {
+                                let label = ui.label("翻译目标语言");
+                                egui::ComboBox::from_id_salt("translate_target")
+                                    .selected_text(draft.translate_target.label())
+                                    .width(ui.available_width())
+                                    .show_ui(ui, |ui| {
+                                        for target in TranslateTarget::ALL {
+                                            ui.selectable_value(
+                                                &mut draft.translate_target,
+                                                target,
+                                                format!(
+                                                    "{}（{}）",
+                                                    target.label(),
+                                                    target.as_str()
+                                                ),
+                                            );
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "AppID",
+                            "百度翻译开放平台应用的 AppID；谷歌翻译不需要填写。",
+                            false,
+                            |ui| {
+                                let label = ui.label("翻译 AppID");
+                                let input = ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut draft.translate_app_id)
+                                            .desired_width(ui.available_width())
+                                            .hint_text("翻译 AppID"),
+                                    )
+                                    .labelled_by(label.id);
+                                if input.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    action = Some(Save);
+                                }
+                                field_error(ui, errors, "translate_app_id");
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "密钥",
+                            "百度翻译密钥，只保存在 Windows 凭据管理器；谷歌翻译不需要填写。",
+                            false,
+                            |ui| {
+                                let label = ui.label("翻译密钥");
+                                let hint = if secret.clear {
+                                    "保存后清除已存密钥"
+                                } else if secret.saved && secret.input.is_empty() {
+                                    "已保存，输入新密钥可覆盖"
+                                } else {
+                                    "翻译密钥"
+                                };
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut secret.input)
+                                        .password(true)
+                                        .desired_width(ui.available_width())
+                                        .hint_text(hint),
+                                )
+                                .labelled_by(label.id);
+                                ui.horizontal(|ui| {
+                                    if widgets::secondary_button(ui, "测试翻译").clicked() {
+                                        action = Some(TestTranslate);
+                                    }
+                                    let can_clear = secret.saved && !secret.clear;
+                                    if ui
+                                        .add_enabled_ui(can_clear, |ui| {
+                                            widgets::ghost_button(ui, "清除密钥")
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        action = Some(ClearSecret);
+                                    }
+                                });
+                                if let Some(status) =
+                                    status.filter(|status| is_translate_status(status))
+                                {
+                                    let color = if status.starts_with("测试翻译失败") {
+                                        DANGER_FG
+                                    } else if status.starts_with("翻译连接正常") {
+                                        SUCCESS_FG
+                                    } else {
+                                        TEXT_SECONDARY
+                                    };
+                                    ui.colored_label(color, status);
+                                }
+                            },
+                        );
+                        row(
+                            ui,
+                            compact,
+                            "隐私确认",
+                            "翻译前需确认文字将发送至所选翻译服务。",
+                            false,
+                            |ui| {
+                                let target = match draft.translate_provider {
+                                    TranslateProvider::Google => "谷歌翻译",
+                                    TranslateProvider::Baidu => "百度翻译",
+                                    TranslateProvider::Off => "翻译服务",
+                                };
+                                widgets::switch(
+                                    ui,
+                                    &format!("我已知晓文字将发送至{target}"),
+                                    &mut draft.translate_consent,
+                                );
                             },
                         );
                         ui.separator();

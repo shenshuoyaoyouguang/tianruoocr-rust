@@ -5,6 +5,12 @@ pub use geometry::logical_size;
 
 mod clock;
 pub use clock::{LocalDateTime, local_now};
+pub mod credentials;
+pub mod http;
+pub use http::WinHttpTransport;
+
+/// 当前平台是否提供云翻译的传输与密钥存储（仅 Windows）。
+pub const TRANSLATE_SUPPORTED: bool = cfg!(windows);
 #[cfg(any(windows, test))]
 mod dialog;
 #[cfg(windows)]

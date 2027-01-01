@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 tianruo-core = { path = "../../crates/core" }
 tianruo-paddle-ocr = { path = "../../crates/paddle-ocr" }
+tianruo-translate = { path = "../../crates/translate" }
 tianruo-windows-platform = { path = "../../crates/windows-platform" }
 roxmltree = "=0.21.3"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }

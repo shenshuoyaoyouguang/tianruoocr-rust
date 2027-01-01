@@ -37,6 +37,10 @@ use tianruo_core::{
     Generation, ImageInput, OcrCompletion, OcrEvent, OcrMetrics, OcrOptions, OcrRequest, OcrWorker,
 };
 use tianruo_paddle_ocr::{ModelSize, PaddleOcr, read_image};
+use tianruo_translate::{
+    BaiduConfig, BaiduTranslator, GoogleTranslator, Lang, TranslateCache, TranslateError,
+    TranslateJob, TranslateProvider, TranslateWorker, Translator,
+};
 
 fn main() -> eframe::Result {
     let capture_available = if cfg!(windows) {
@@ -131,6 +135,26 @@ impl Engine {
     }
 }
 
+/// 翻译阶段与结果；与 OCR 的 `pending`/`generation` 完全独立。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) enum TranslateState {
+    #[default]
+    Idle,
+    Translating {
+        generation: u64,
+        snapshot: String,
+    },
+    Ready {
+        snapshot: String,
+        lines: Vec<Option<String>>,
+        to: Lang,
+    },
+    Failed {
+        snapshot: String,
+        error: TranslateError,
+    },
+}
+
 struct Desktop {
     #[cfg(windows)]
     shell: shell::Shell,
@@ -171,6 +195,17 @@ struct Desktop {
     detail_open: bool,
     operation_alerts: Vec<state::AlertModel>,
     dismissed_warnings: Vec<String>,
+    translate_worker: Option<TranslateWorker>,
+    translate_cache: Arc<Mutex<TranslateCache>>,
+    translate_state: TranslateState,
+    translate_generation: u64,
+    translate_secret: Option<String>,
+    settings_secret: panels::settings_modal::SecretDraft,
+    translate_test: Option<Receiver<String>>,
+    #[cfg(test)]
+    translate_test_outcome: Option<Result<String, TranslateError>>,
+    #[cfg(test)]
+    test_translator: Option<Box<dyn Translator>>,
 }
 
 impl Default for Desktop {
@@ -217,6 +252,17 @@ impl Default for Desktop {
             detail_open: false,
             operation_alerts: Vec::new(),
             dismissed_warnings: Vec::new(),
+            translate_worker: None,
+            translate_cache: Arc::new(Mutex::new(TranslateCache::default())),
+            translate_state: TranslateState::Idle,
+            translate_generation: 0,
+            translate_secret: None,
+            settings_secret: panels::settings_modal::SecretDraft::default(),
+            translate_test: None,
+            #[cfg(test)]
+            translate_test_outcome: None,
+            #[cfg(test)]
+            test_translator: None,
         }
     }
 }
@@ -229,6 +275,14 @@ impl Desktop {
             ..Default::default()
         };
         app.accept_settings_report(settings::Settings::load_report());
+        #[cfg(not(test))]
+        {
+            app.translate_secret = tianruo_windows_platform::credentials::load_secret(
+                tianruo_windows_platform::credentials::TRANSLATE_TARGET,
+            )
+            .ok()
+            .flatten();
+        }
         #[cfg(windows)]
         {
             app.shell = shell::Shell::start();
@@ -413,6 +467,7 @@ impl Desktop {
 
     fn begin_request(&mut self) {
         self.cancel_ocr();
+        self.invalidate_translation();
         self.generation += 1;
         self.pending = Some(Generation(self.generation));
         self.last_completion = None;
@@ -476,6 +531,357 @@ impl Desktop {
     }
 
     /// 每帧供头部和反馈区共用的快照，所有阶段和完成分类仍来自 state。
+    /// 翻译入口当前不可用的原因；返回 `None` 表示可以发起翻译。
+    fn translation_unavailable(&self) -> Option<&'static str> {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return Some("翻译功能仅支持 Windows");
+        }
+        let is_google = match self.settings.translate_provider {
+            TranslateProvider::Off => {
+                return Some("翻译未开启：到 设置 → 翻译 选择翻译服务");
+            }
+            TranslateProvider::Google => true,
+            TranslateProvider::Baidu => false,
+        };
+        if !is_google
+            && (self.settings.translate_app_id.trim().is_empty()
+                || self.translate_secret.as_deref().is_none_or(str::is_empty))
+        {
+            return Some("翻译未配置：到 设置 → 翻译 填写 AppID 与密钥");
+        }
+        if !self.settings.translate_consent {
+            return Some(if is_google {
+                "翻译未启用：到 设置 → 翻译 确认文字将发送至谷歌翻译"
+            } else {
+                "翻译未启用：到 设置 → 翻译 确认文字将发送至百度翻译"
+            });
+        }
+        None
+    }
+
+    fn translate_tooltip(&self) -> String {
+        if matches!(self.translate_state, TranslateState::Translating { .. }) {
+            "取消当前翻译".into()
+        } else if let Some(reason) = self.translation_unavailable() {
+            reason.into()
+        } else if self.text.trim().is_empty() {
+            "没有可翻译的文字".into()
+        } else {
+            format!(
+                "翻译当前文字（发送至{}）",
+                self.settings.translate_provider.label()
+            )
+        }
+    }
+
+    /// 构造真实翻译后端；测试优先使用注入的替身。
+    fn translate_translator(&mut self) -> Option<Box<dyn Translator>> {
+        #[cfg(test)]
+        if let Some(translator) = self.test_translator.take() {
+            return Some(translator);
+        }
+        match self.settings.translate_provider {
+            TranslateProvider::Google => Some(Box::new(GoogleTranslator::new(Box::new(
+                tianruo_windows_platform::WinHttpTransport,
+            )))),
+            TranslateProvider::Baidu => {
+                let secret = self.translate_secret.clone()?;
+                let appid = self.settings.translate_app_id.trim();
+                if appid.is_empty() || secret.is_empty() {
+                    return None;
+                }
+                Some(Box::new(BaiduTranslator::new(
+                    BaiduConfig {
+                        appid: appid.to_owned(),
+                        secret,
+                    },
+                    Box::new(tianruo_windows_platform::WinHttpTransport),
+                )))
+            }
+            TranslateProvider::Off => None,
+        }
+    }
+
+    fn ensure_translate_worker(&mut self) -> bool {
+        if self.translate_worker.is_some() {
+            return true;
+        }
+        let Some(translator) = self.translate_translator() else {
+            self.operation_warning("翻译未配置：到 设置 → 翻译 检查翻译服务与所需密钥".into());
+            return false;
+        };
+        match TranslateWorker::spawn(translator, Arc::clone(&self.translate_cache)) {
+            Ok(worker) => {
+                self.translate_worker = Some(worker);
+                true
+            }
+            Err(error) => {
+                self.operation_failed(format!("无法启动翻译线程：{error}"));
+                false
+            }
+        }
+    }
+
+    /// 取消在途翻译并清空译文；编辑、新识别、历史与设置变更都走这里。
+    fn invalidate_translation(&mut self) {
+        if let TranslateState::Translating { generation, .. } = self.translate_state
+            && let Some(worker) = &self.translate_worker
+        {
+            let _ = worker.cancel(generation);
+        }
+        self.translate_state = TranslateState::Idle;
+    }
+
+    fn cancel_translate(&mut self) {
+        self.invalidate_translation();
+    }
+
+    fn begin_translation(&mut self, ctx: &egui::Context) {
+        if matches!(self.translate_state, TranslateState::Translating { .. }) {
+            return;
+        }
+        if let Some(reason) = self.translation_unavailable() {
+            self.operation_warning(reason.to_owned());
+            return;
+        }
+        let plan = match tianruo_translate::plan(&self.text, self.settings.translate_target) {
+            Ok(plan) => plan,
+            Err(error @ (TranslateError::Empty | TranslateError::NothingToTranslate)) => {
+                self.toast.show(error.message());
+                return;
+            }
+            Err(error) => {
+                self.operation_warning(error.message().to_owned());
+                return;
+            }
+        };
+        if !self.ensure_translate_worker() {
+            return;
+        }
+        self.translate_generation += 1;
+        let generation = self.translate_generation;
+        let snapshot = self.text.clone();
+        let job = TranslateJob {
+            generation,
+            provider: self.settings.translate_provider.as_str().into(),
+            from: plan.from,
+            to: plan.to,
+            lines: plan.lines,
+            batches: plan.batches,
+        };
+        let Some(worker) = &self.translate_worker else {
+            return;
+        };
+        if worker.submit(job).is_err() {
+            self.operation_warning("翻译线程已停止，识别不受影响。".into());
+            return;
+        }
+        self.operation_alerts
+            .retain(|alert| !alert.actions.contains(&state::AlertAction::RetryTranslate));
+        self.translate_state = TranslateState::Translating {
+            generation,
+            snapshot,
+        };
+        ctx.request_repaint();
+    }
+
+    fn copy_translation(&mut self, ctx: &egui::Context) {
+        if let TranslateState::Ready { lines, .. } = &self.translate_state {
+            let text = panels::translate::plain_text(lines);
+            self.copy_with_feedback(ctx, &text, false);
+        }
+    }
+
+    fn poll_translate(&mut self, ctx: &egui::Context) {
+        let completion = match &self.translate_worker {
+            Some(worker) => worker.try_recv(),
+            None => return,
+        };
+        match completion {
+            Ok(completion) => {
+                let (generation, snapshot) = match &self.translate_state {
+                    TranslateState::Translating {
+                        generation,
+                        snapshot,
+                    } => (*generation, snapshot.clone()),
+                    _ => return,
+                };
+                if completion.generation != generation || self.text != snapshot {
+                    // 过期结果直接丢弃并回到空闲，避免停在翻译中无法退出。
+                    self.translate_state = TranslateState::Idle;
+                    return;
+                }
+                match completion.result {
+                    Ok(translated) => {
+                        self.translate_state = TranslateState::Ready {
+                            snapshot,
+                            lines: translated.lines,
+                            to: translated.to,
+                        };
+                    }
+                    Err(TranslateError::Cancelled) => {
+                        self.translate_state = TranslateState::Idle;
+                    }
+                    Err(error) => {
+                        self.translate_state = TranslateState::Failed {
+                            snapshot,
+                            error: error.clone(),
+                        };
+                        self.push_translate_warning(error);
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                if matches!(self.translate_state, TranslateState::Translating { .. }) {
+                    self.translate_worker = None;
+                    self.translate_state = TranslateState::Idle;
+                    self.operation_warning("翻译线程已停止，识别不受影响。".into());
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                if matches!(self.translate_state, TranslateState::Translating { .. }) {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    /// 失败横幅：可关闭并带「重试翻译」动作；替换上一条翻译失败提示，避免堆积。
+    fn push_translate_warning(&mut self, error: TranslateError) {
+        self.operation_alerts
+            .retain(|alert| !alert.actions.contains(&state::AlertAction::RetryTranslate));
+        self.operation_alerts.push(state::AlertModel {
+            severity: state::AlertSeverity::Warning,
+            title: None,
+            body: error.message().to_owned(),
+            mono_paths: Vec::new(),
+            actions: vec![state::AlertAction::RetryTranslate],
+            dismissible: true,
+        });
+    }
+
+    /// 把设置窗口里的密钥草稿写入内存缓存与凭据管理器。
+    fn apply_secret_change(&mut self) -> Result<(), String> {
+        if self.settings_secret.clear {
+            #[cfg(not(test))]
+            tianruo_windows_platform::credentials::delete_secret(
+                tianruo_windows_platform::credentials::TRANSLATE_TARGET,
+            )?;
+            self.translate_secret = None;
+        }
+        let input = self.settings_secret.input.trim().to_owned();
+        if !input.is_empty() {
+            #[cfg(not(test))]
+            tianruo_windows_platform::credentials::save_secret(
+                tianruo_windows_platform::credentials::TRANSLATE_TARGET,
+                &input,
+            )?;
+            self.translate_secret = Some(input);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn handle_test_translate(&mut self) {
+        match self.translate_test_outcome.take() {
+            Some(Ok(text)) => {
+                self.settings_status = Some(format!("翻译连接正常：hello → {text}"));
+            }
+            Some(Err(error)) => {
+                self.settings_status = Some(format!("测试翻译失败：{}", error.message()));
+            }
+            None => {
+                self.settings_status = Some("测试翻译失败：测试未注入结果。".into());
+            }
+        }
+    }
+
+    #[cfg(not(test))]
+    fn handle_test_translate(&mut self) {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            self.settings_status = Some("测试翻译失败：翻译功能仅支持 Windows。".into());
+            return;
+        }
+        let translator: Option<Box<dyn Translator>> = match self.settings_draft.translate_provider {
+            TranslateProvider::Google => Some(Box::new(GoogleTranslator::new(Box::new(
+                tianruo_windows_platform::WinHttpTransport,
+            ))) as Box<dyn Translator>),
+            TranslateProvider::Baidu => {
+                let appid = self.settings_draft.translate_app_id.trim().to_owned();
+                let secret = if self.settings_secret.clear {
+                    // 已点「清除密钥」但尚未保存时，不能拿旧密钥去做连接测试。
+                    String::new()
+                } else if self.settings_secret.input.trim().is_empty() {
+                    self.translate_secret.clone().unwrap_or_default()
+                } else {
+                    self.settings_secret.input.trim().to_owned()
+                };
+                if appid.is_empty() || secret.is_empty() {
+                    self.settings_status = Some("测试翻译失败：请先填写 AppID 与密钥。".into());
+                    return;
+                }
+                Some(Box::new(BaiduTranslator::new(
+                    BaiduConfig { appid, secret },
+                    Box::new(tianruo_windows_platform::WinHttpTransport),
+                )) as Box<dyn Translator>)
+            }
+            TranslateProvider::Off => None,
+        };
+        let Some(translator) = translator else {
+            self.settings_status = Some("测试翻译失败：请先选择翻译服务。".into());
+            return;
+        };
+        if self.translate_test.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("tianruo-translate-test".into())
+            .spawn(move || {
+                let mut translator = translator;
+                let request = tianruo_translate::TranslateRequest {
+                    from: Lang::En,
+                    to: Lang::Zh,
+                    texts: vec!["hello".into()],
+                };
+                let message = match translator
+                    .translate(&request, &tianruo_translate::CancelFlag::default())
+                {
+                    Ok(translated) => {
+                        format!("翻译连接正常：hello → {}", translated.texts.join(" "))
+                    }
+                    Err(error) => format!("测试翻译失败：{}", error.message()),
+                };
+                let _ = tx.send(message);
+            });
+        match spawned {
+            Ok(_) => {
+                self.translate_test = Some(rx);
+                self.settings_status = Some("正在测试翻译连接…".into());
+            }
+            Err(error) => {
+                self.settings_status = Some(format!("测试翻译失败：无法启动测试线程（{error}）"))
+            }
+        }
+    }
+
+    fn poll_translate_test(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.translate_test else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(message) => {
+                self.translate_test = None;
+                self.settings_status = Some(message);
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+            Err(TryRecvError::Disconnected) => {
+                self.translate_test = None;
+                self.settings_status = Some("测试翻译失败：测试线程已停止。".into());
+            }
+        }
+    }
+
     fn feedback_model(&self) -> FeedbackModel {
         let mut warnings = Vec::new();
         #[cfg(windows)]
@@ -557,11 +963,13 @@ impl Desktop {
         &mut self,
         action: Option<panels::feedback::FeedbackAction>,
         model: &FeedbackModel,
+        ctx: &egui::Context,
     ) {
         use panels::feedback::FeedbackAction;
         match action {
             Some(FeedbackAction::RetryLoad) => self.reload_engine(Engine::load),
             Some(FeedbackAction::CancelRecognition) => self.cancel_ocr(),
+            Some(FeedbackAction::RetryTranslate) => self.begin_translation(ctx),
             Some(FeedbackAction::RetryRequest) => {
                 if let Some(image) = self.retry_image.take() {
                     self.begin_request();
@@ -677,6 +1085,9 @@ impl Desktop {
             Some(Action::Find) => self.search.open = !self.search.open,
             Some(Action::History) => self.toggle_history(),
             Some(Action::Settings) => self.open_settings(),
+            Some(Action::Translate | Action::Retranslate) => self.begin_translation(ctx),
+            Some(Action::CancelTranslate) => self.cancel_translate(),
+            Some(Action::CopyTranslation) => self.copy_translation(ctx),
             None => {}
         }
     }
@@ -843,6 +1254,7 @@ impl Desktop {
                     self.search = editor::Search::default();
                     self.reset_editor = true;
                     self.editor_open = true;
+                    self.invalidate_translation();
                     self.toast.show("已载入编辑");
                 }
             }
@@ -874,6 +1286,22 @@ impl Desktop {
         self.show_history = false;
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
+        // 只清掉上次「测试翻译」留下的状态，保留启动时的设置回退警告。
+        if self
+            .settings_status
+            .as_deref()
+            .is_some_and(panels::settings_modal::is_translate_status)
+        {
+            self.settings_status = None;
+        }
+        self.settings_secret = panels::settings_modal::SecretDraft {
+            input: String::new(),
+            saved: self
+                .translate_secret
+                .as_deref()
+                .is_some_and(|secret| !secret.is_empty()),
+            clear: false,
+        };
         self.layer.open(state::Layer::Settings);
     }
 
@@ -897,6 +1325,10 @@ impl Desktop {
             self.settings_status = Some("请检查下方标出的设置项".into());
             return;
         }
+        if let Err(error) = self.apply_secret_change() {
+            self.settings_status = Some(format!("保存设置失败：{error}"));
+            return;
+        }
         #[cfg(test)]
         let result = self
             .settings_save_path
@@ -908,6 +1340,17 @@ impl Desktop {
         match result {
             Ok(()) => {
                 self.settings = self.settings_draft.clone();
+                self.settings_secret = panels::settings_modal::SecretDraft {
+                    input: String::new(),
+                    saved: self
+                        .translate_secret
+                        .as_deref()
+                        .is_some_and(|secret| !secret.is_empty()),
+                    clear: false,
+                };
+                // 设置变更立即生效：取消在途翻译并丢弃旧后端，下次翻译用新配置重建线程。
+                self.invalidate_translation();
+                self.translate_worker = None;
                 self.trim_history();
                 self.settings_status = Some("已保存，重启后生效".into());
             }
@@ -920,17 +1363,29 @@ impl Desktop {
             legacy_modal::{self, LegacyModalAction},
             settings_modal::{self, SettingsModalAction},
         };
+        self.poll_translate_test(ctx);
         match self.layer {
             state::Layer::Settings => {
                 let before = self.settings_draft.clone();
+                let secret_before = (
+                    self.settings_secret.input.clone(),
+                    self.settings_secret.clear,
+                );
                 let action = settings_modal::show(
                     ctx,
                     &mut self.settings_draft,
                     &self.settings,
+                    &mut self.settings_secret,
                     &self.settings_errors,
                     self.settings_status.as_deref(),
                 );
-                if before != self.settings_draft {
+                if before != self.settings_draft
+                    || secret_before
+                        != (
+                            self.settings_secret.input.clone(),
+                            self.settings_secret.clear,
+                        )
+                {
                     self.settings_status = None;
                     self.settings_errors.clear();
                 }
@@ -939,10 +1394,26 @@ impl Desktop {
                     Some(SettingsModalAction::Save) => self.save_settings(),
                     Some(SettingsModalAction::Reset) => {
                         self.settings_draft = settings::Settings::default();
+                        self.settings_secret = panels::settings_modal::SecretDraft {
+                            input: String::new(),
+                            saved: self
+                                .translate_secret
+                                .as_deref()
+                                .is_some_and(|secret| !secret.is_empty()),
+                            clear: false,
+                        };
                         self.settings_errors.clear();
                         self.settings_status = None;
                     }
                     Some(SettingsModalAction::Import) => self.open_import(),
+                    Some(SettingsModalAction::TestTranslate) => self.handle_test_translate(),
+                    Some(SettingsModalAction::ClearSecret) => {
+                        if self.settings_secret.saved {
+                            self.settings_secret.clear = true;
+                            self.settings_secret.input.clear();
+                            self.settings_status = Some("保存设置后将清除已存密钥".into());
+                        }
+                    }
                     Some(SettingsModalAction::Browse) => {
                         match tianruo_windows_platform::pick_directory(None) {
                             Ok(Some(path)) => {
@@ -1206,6 +1677,7 @@ impl eframe::App for Desktop {
         }
         self.poll_image(ctx);
         self.poll_ocr(ctx);
+        self.poll_translate(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1222,12 +1694,22 @@ impl eframe::App for Desktop {
                 let breakpoint = panels::action_bar::breakpoint_for_width(ui.available_width());
                 let model = self.feedback_model();
                 panels::header::header(ui, &model.pill, breakpoint);
+                let translate_busy =
+                    matches!(self.translate_state, TranslateState::Translating { .. });
+                let translate_enabled =
+                    self.translation_unavailable().is_none() && !self.text.trim().is_empty();
+                let translate_tooltip = self.translate_tooltip();
                 let action = panels::action_bar::action_bar(
                     ui,
                     breakpoint,
                     self.can_capture(),
                     !self.text.is_empty(),
                     &self.capture_tooltip(),
+                    panels::action_bar::TranslateControl {
+                        enabled: translate_enabled,
+                        busy: translate_busy,
+                        tooltip: &translate_tooltip,
+                    },
                 );
                 self.handle_ui_action(action, ui.ctx(), frame);
                 // 反馈区可滚动，最多占剩余高度三分之一；最小窗口仍能进入原生编辑。
@@ -1239,7 +1721,7 @@ impl eframe::App for Desktop {
                         panels::feedback::area(ui, &model, &self.toast, &mut self.detail_open)
                     })
                     .inner;
-                self.handle_feedback_action(action, &model);
+                self.handle_feedback_action(action, &model, ui.ctx());
                 // INTEGRATION(T06B)：沿用主窗口四段布局，只在工作区接入抽屉。
                 let action = self.workspace(ui, breakpoint);
                 self.handle_ui_action(action, ui.ctx(), frame);
@@ -2282,7 +2764,14 @@ mod tests {
             let mut harness = harness_for(app);
             harness.set_size(egui::vec2(340., 200.));
             harness.run();
-            let path = harness.get_by_role(egui::accesskit::Role::TextInput);
+            let path = if legacy {
+                harness.get_by_role(egui::accesskit::Role::TextInput)
+            } else {
+                harness
+                    .get_all_by_label("模型目录")
+                    .find(|node| node.accesskit_node().role() == egui::accesskit::Role::TextInput)
+                    .unwrap()
+            };
             let name = path.accesskit_node().label().unwrap();
             let action = if legacy {
                 assert!(name.contains("my.Config"));
@@ -2336,11 +2825,12 @@ mod tests {
         harness.get_by_label("设置").click();
         harness.run();
         assert_eq!(harness.state().layer, state::Layer::Settings);
-        for label in ["识别引擎", "输出", "数据", "高级"] {
-            harness.get_by_label(label);
+        for label in ["识别引擎", "输出", "翻译", "数据", "高级"] {
+            assert!(harness.get_all_by_label(label).count() >= 1, "{label}");
         }
         assert_eq!(harness.get_all_by_label("需重启").count(), 3);
-        harness.get_by_role(egui::accesskit::Role::TextInput);
+        assert!(harness.get_all_by_label("模型目录").count() >= 2);
+        harness.get_by_label("翻译 AppID");
         harness.get_by_label("速度与准确率均衡，推荐日常使用。");
         harness.get_by_label("模型档位 轻量 tiny").click();
         harness.run();
@@ -2572,7 +3062,11 @@ mod tests {
                 "外框宽度：{outer:?}"
             );
             assert!(outer.left() >= theme::SPACE_3 && outer.right() <= size.x - theme::SPACE_3);
-            let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
+            let input = harness
+                .get_all_by_label("模型目录")
+                .find(|node| node.accesskit_node().role() == egui::accesskit::Role::TextInput)
+                .unwrap()
+                .rect();
             let label = harness
                 .get_all_by_label("模型目录")
                 .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Label)
@@ -2797,7 +3291,9 @@ mod tests {
             }
         }
         harness
-            .get_by_role(egui::accesskit::Role::TextInput)
+            .get_all_by_label("模型目录")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::TextInput)
+            .unwrap()
             .click();
         harness.run();
         harness.key_press(egui::Key::Enter);
@@ -2889,6 +3385,7 @@ mod tests {
                         ui.ctx(),
                         &mut state.0,
                         &settings::Settings::default(),
+                        &mut panels::settings_modal::SecretDraft::default(),
                         &[],
                         None,
                     ) {
@@ -3241,7 +3738,12 @@ mod tests {
                 .actions
                 .contains(&state::AlertAction::RetryRequest)
         );
-        app.handle_feedback_action(Some(panels::feedback::FeedbackAction::RetryRequest), &model);
+        let ctx = egui::Context::default();
+        app.handle_feedback_action(
+            Some(panels::feedback::FeedbackAction::RetryRequest),
+            &model,
+            &ctx,
+        );
         assert_eq!(app.pending, Some(Generation(2)));
         await_ocr(&mut app);
         assert_eq!(app.text, "重试成功");
@@ -3386,18 +3888,31 @@ mod tests {
         app.accept_reveal_result(Err(OcrError::Backend("测试目录访问失败".into())));
         let model = app.feedback_model();
         assert_eq!(model.alerts.len(), 2);
-        app.handle_feedback_action(Some(panels::feedback::FeedbackAction::Dismiss(1)), &model);
+        let ctx = egui::Context::default();
+        app.handle_feedback_action(
+            Some(panels::feedback::FeedbackAction::Dismiss(1)),
+            &model,
+            &ctx,
+        );
         assert!(app.operation_alerts.is_empty());
         assert!(app.last_completion.is_some());
         let model = app.feedback_model();
-        app.handle_feedback_action(Some(panels::feedback::FeedbackAction::Dismiss(0)), &model);
+        app.handle_feedback_action(
+            Some(panels::feedback::FeedbackAction::Dismiss(0)),
+            &model,
+            &ctx,
+        );
         assert!(app.last_completion.is_none());
         assert!(app.feedback_model().alerts.is_empty());
         #[cfg(windows)]
         {
             app.shell.warnings.push("热键冲突测试".into());
             let model = app.feedback_model();
-            app.handle_feedback_action(Some(panels::feedback::FeedbackAction::Dismiss(0)), &model);
+            app.handle_feedback_action(
+                Some(panels::feedback::FeedbackAction::Dismiss(0)),
+                &model,
+                &ctx,
+            );
             assert!(app.feedback_model().alerts.is_empty());
             assert_eq!(app.shell.warnings, ["热键冲突测试"]);
         }
@@ -3738,5 +4253,526 @@ mod tests {
         await_ocr(&mut app);
         assert_eq!(app.issue(), None);
         assert_eq!(app.text, "天若 OCR 测试样例 2026\n第二行：实机验收 ABC 123");
+    }
+
+    #[test]
+    fn translation_requires_configuration_and_consent_before_request() {
+        let ctx = egui::Context::default();
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            assert_eq!(
+                app.translation_unavailable(),
+                Some("翻译功能仅支持 Windows")
+            );
+            app.begin_translation(&ctx);
+            assert_eq!(app.translate_state, TranslateState::Idle);
+            return;
+        }
+        // 默认服务为谷歌：只需隐私确认，不要求 AppID 与密钥。
+        assert_eq!(app.settings.translate_provider, TranslateProvider::Google);
+        assert_eq!(
+            app.translation_unavailable(),
+            Some("翻译未启用：到 设置 → 翻译 确认文字将发送至谷歌翻译")
+        );
+        app.settings.translate_consent = true;
+        assert_eq!(app.translation_unavailable(), None);
+        assert_eq!(app.translate_tooltip(), "翻译当前文字（发送至谷歌翻译）");
+        app.settings.translate_consent = false;
+        app.settings.translate_provider = TranslateProvider::Off;
+        app.begin_translation(&ctx);
+        assert_eq!(app.translate_state, TranslateState::Idle);
+        assert_eq!(
+            app.operation_alerts.last().unwrap().body,
+            "翻译未开启：到 设置 → 翻译 选择翻译服务"
+        );
+        app.settings.translate_provider = TranslateProvider::Baidu;
+        assert!(
+            app.translation_unavailable()
+                .unwrap()
+                .contains("填写 AppID")
+        );
+        app.settings.translate_app_id = "2026010100000001".into();
+        assert!(
+            app.translation_unavailable()
+                .unwrap()
+                .contains("填写 AppID")
+        );
+        app.translate_secret = Some("secret".into());
+        assert!(app.translation_unavailable().unwrap().contains("确认文字"));
+        app.settings.translate_consent = true;
+        assert_eq!(app.translation_unavailable(), None);
+        assert_eq!(app.translate_tooltip(), "翻译当前文字（发送至百度翻译）");
+    }
+
+    #[test]
+    fn translate_button_runs_worker_shows_aligned_pairs_and_copies_translation() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "中文第一行\n\n中文第二行".into(),
+            history: history_entries(&["旧历史"]),
+            ..Default::default()
+        };
+        let calls = enable_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        h.run();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![vec!["中文第一行".to_owned(), "中文第二行".to_owned()]]
+        );
+        h.get_by_label("译文 · 百度翻译 → 英文");
+        h.get_by_label("EN:中文第一行");
+        h.get_by_label("EN:中文第二行");
+        let state = h.state();
+        assert_eq!(state.text, "中文第一行\n\n中文第二行");
+        assert_eq!(history_texts(state), ["旧历史"]);
+        assert!(state.operation_alerts.is_empty());
+        let expected = "EN:中文第一行\n\nEN:中文第二行";
+        let copied = click_and_collect_copy(&mut h, "复制译文");
+        assert!(copied.iter().any(|text| text == expected), "{copied:?}");
+        h.get_by_label(&format!("已复制 {} 个字符", expected.chars().count()));
+        assert_eq!(h.state().text, "中文第一行\n\n中文第二行");
+        assert_eq!(history_texts(h.state()), ["旧历史"]);
+    }
+
+    #[test]
+    fn translation_failure_keeps_text_and_banner_retry_recovers() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let mut app = Desktop::from_engine(true, Ok(fake_engine()));
+        app.text = "中文内容".into();
+        let calls = enable_translation_with(&mut app, move |texts| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(TranslateError::Unauthorized)
+            } else {
+                Ok(texts.iter().map(|text| format!("EN:{text}")).collect())
+            }
+        });
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Failed { .. })
+        });
+        h.run();
+        assert_eq!(
+            h.state().operation_alerts.last().unwrap().body,
+            TranslateError::Unauthorized.message()
+        );
+        assert_eq!(h.state().text, "中文内容");
+        assert!(h.state().history.is_empty());
+        assert!(copied_text(&h).is_empty());
+        assert!(h.query_by_label("复制译文").is_none());
+        assert_eq!(
+            h.state().operation_alerts.last().unwrap().actions,
+            vec![state::AlertAction::RetryTranslate]
+        );
+        h.get_by_label("重试翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        h.run();
+        h.get_by_label("EN:中文内容");
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(h.state().operation_alerts.is_empty());
+        assert!(h.query_by_label("重试翻译").is_none());
+    }
+
+    #[test]
+    fn editing_merge_history_and_new_requests_invalidate_translation() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let ctx = egui::Context::default();
+        // 合并断行（编辑动作之一）清空已显示译文。
+        let mut app = Desktop {
+            text: "中文 一\n中文二".into(),
+            ..Default::default()
+        };
+        let _ = enable_translation(&mut app, "EN:");
+        app.begin_translation(&ctx);
+        wait_translate(&mut app, &ctx, |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        app.merge_text();
+        assert_eq!(app.translate_state, TranslateState::Idle);
+
+        // 载入历史清空译文。
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            history: history_entries(&["旧文"]),
+            ..Default::default()
+        };
+        let _ = enable_translation(&mut app, "EN:");
+        app.begin_translation(&ctx);
+        wait_translate(&mut app, &ctx, |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        app.handle_history_action(Some(HistoryAction::Load(0)), &ctx);
+        assert_eq!(app.translate_state, TranslateState::Idle);
+
+        // 新识别开始取消在途翻译；迟到的成功不改变状态，也不弹失败提示。
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let _ = enable_translation(&mut app, "EN:");
+        app.begin_translation(&ctx);
+        app.begin_request();
+        assert_eq!(app.translate_state, TranslateState::Idle);
+        std::thread::sleep(Duration::from_millis(80));
+        app.poll_translate(&ctx);
+        assert_eq!(app.translate_state, TranslateState::Idle);
+        assert!(app.operation_alerts.is_empty());
+
+        // 翻译中再次点击翻译替换为新的代次，只有最新结果生效。
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let _ = enable_translation(&mut app, "EN:");
+        app.begin_translation(&ctx);
+        app.invalidate_translation();
+        app.begin_translation(&ctx);
+        wait_translate(&mut app, &ctx, |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+    }
+
+    #[test]
+    fn manual_editing_clears_ready_translation_and_section() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let _ = enable_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        h.run();
+        h.get_by_label("复制译文");
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .type_text("X");
+        h.run();
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert!(h.query_by_label("复制译文").is_none());
+        assert!(h.state().text.contains('X'));
+    }
+
+    #[test]
+    fn same_language_and_too_long_input_do_not_reach_the_translator() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = Desktop {
+            text: "hello world".into(),
+            ..Default::default()
+        };
+        let calls = enable_translation(&mut app, "ZH:");
+        app.settings.translate_target = tianruo_translate::TranslateTarget::En;
+        app.begin_translation(&ctx);
+        assert_eq!(app.translate_state, TranslateState::Idle);
+        assert!(calls.lock().unwrap().is_empty());
+
+        let mut app = Desktop {
+            text: "汉".repeat(2001),
+            ..Default::default()
+        };
+        let calls = enable_translation(&mut app, "EN:");
+        app.begin_translation(&ctx);
+        assert_eq!(app.translate_state, TranslateState::Idle);
+        assert!(calls.lock().unwrap().is_empty());
+        assert_eq!(
+            app.operation_alerts.last().unwrap().body,
+            TranslateError::TooLong.message()
+        );
+    }
+
+    #[test]
+    fn settings_modal_saves_translation_options_and_keeps_secret_out_of_file() {
+        let file = ModalFile::new("translate-save");
+        let mut app = Desktop {
+            settings_save_path: Some(file.0.clone()),
+            ..Default::default()
+        };
+        app.open_settings();
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译服务 百度 baidu").scroll_to_me();
+        h.run();
+        h.get_by_label("翻译服务 百度 baidu").click();
+        h.run();
+        assert_eq!(
+            h.state().settings_draft.translate_provider,
+            TranslateProvider::Baidu
+        );
+        h.get_by_label("AppID").scroll_to_me();
+        h.run();
+        h.get_all_by_label("翻译 AppID")
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::TextInput)
+            .unwrap()
+            .set_text_value_accesskit("2026010100000001");
+        h.run();
+        h.get_by_label("密钥").scroll_to_me();
+        h.run();
+        h.get_all_by_label("翻译密钥")
+            .find(|node| {
+                matches!(
+                    node.accesskit_node().role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::PasswordInput
+                )
+            })
+            .unwrap()
+            .set_text_value_accesskit("top-secret");
+        h.run();
+        h.get_by_label("隐私确认").scroll_to_me();
+        h.run();
+        h.get_by_label("我已知晓文字将发送至百度翻译").click();
+        h.run();
+        h.get_by_label("保存设置").click();
+        h.run();
+        let state = h.state();
+        assert_eq!(state.settings.translate_provider, TranslateProvider::Baidu);
+        assert_eq!(state.settings.translate_app_id, "2026010100000001");
+        assert!(state.settings.translate_consent);
+        assert_eq!(state.translate_secret.as_deref(), Some("top-secret"));
+        assert!(state.settings_secret.input.is_empty());
+        assert!(state.settings_secret.saved);
+        let content = std::fs::read_to_string(&file.0).unwrap();
+        assert!(content.contains("translate_provider=baidu\n"));
+        assert!(content.contains("translate_app_id=2026010100000001\n"));
+        assert!(content.contains("translate_consent=true\n"));
+        assert!(!content.contains("top-secret"));
+        drop(file);
+    }
+
+    #[test]
+    fn clearing_saved_secret_removes_it_and_disables_translation() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let file = ModalFile::new("translate-clear");
+        let mut app = Desktop {
+            settings_save_path: Some(file.0.clone()),
+            ..Default::default()
+        };
+        app.settings.translate_provider = TranslateProvider::Baidu;
+        app.settings.translate_app_id = "2026010100000001".into();
+        app.settings.translate_consent = true;
+        app.translate_secret = Some("stored-secret".into());
+        app.open_settings();
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("清除密钥").scroll_to_me();
+        h.run();
+        h.get_by_label("清除密钥").click();
+        h.run();
+        assert!(h.state().settings_secret.clear);
+        h.get_by_label("保存设置").click();
+        h.run();
+        assert_eq!(h.state().translate_secret, None);
+        assert!(!h.state().settings_secret.saved);
+        assert!(
+            h.state()
+                .translation_unavailable()
+                .unwrap()
+                .contains("填写 AppID")
+        );
+        drop(file);
+    }
+
+    #[test]
+    fn settings_test_translate_reports_connection_status() {
+        let mut app = Desktop::default();
+        app.open_settings();
+        app.settings_draft.translate_app_id = "2026010100000001".into();
+        app.settings_secret = panels::settings_modal::SecretDraft {
+            input: "secret".into(),
+            saved: false,
+            clear: false,
+        };
+        app.translate_test_outcome = Some(Ok("中文".into()));
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("测试翻译").scroll_to_me();
+        h.run();
+        h.get_by_label("测试翻译").click();
+        h.run();
+        h.get_by_label("翻译连接正常：hello → 中文");
+        h.state_mut().translate_test_outcome = Some(Err(TranslateError::Unauthorized));
+        h.get_by_label("测试翻译").click();
+        h.run();
+        h.get_by_label(&format!(
+            "测试翻译失败：{}",
+            TranslateError::Unauthorized.message()
+        ));
+    }
+
+    #[test]
+    fn translate_button_is_disabled_until_configuration_is_complete() {
+        let app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let mut h = harness_for(app);
+        h.run();
+        let button = h.get_by_label("翻译");
+        assert!(button.accesskit_node().is_disabled());
+        button.click();
+        h.run();
+        assert_eq!(h.state().translate_generation, 0);
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert!(h.state().operation_alerts.is_empty());
+    }
+
+    #[test]
+    fn cancel_button_stops_translation_and_discards_late_result() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let started_cell = Mutex::new(Some(started_tx));
+        let release_cell = Mutex::new(Some(release_rx));
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        let _calls = enable_translation_with(&mut app, move |texts| {
+            if let Some(tx) = started_cell.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_cell.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            Ok(texts.iter().map(|text| format!("EN:{text}")).collect())
+        });
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("翻译线程应开始处理");
+        h.run();
+        // 操作栏与译文区各有一个取消入口。
+        let cancel_buttons = h.get_all_by_label("取消翻译").count();
+        assert_eq!(cancel_buttons, 2);
+        assert!(h.query_by_label("复制译文").is_none());
+        h.get_all_by_label("取消翻译").next().unwrap().click();
+        h.run();
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert!(h.query_by_label("取消翻译").is_none());
+        // 释放阻塞中的传输，迟到成功既不改状态也不产生失败提示。
+        release_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        h.run();
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert!(h.query_by_label("复制译文").is_none());
+        assert!(h.state().operation_alerts.is_empty());
+        assert!(h.state().history.is_empty());
+    }
+
+    #[test]
+    fn translate_button_is_disabled_for_blank_text_even_when_configured() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "  \n  ".into(),
+            ..Default::default()
+        };
+        let calls = enable_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.run();
+        let button = h.get_by_label("翻译");
+        assert!(button.accesskit_node().is_disabled());
+        button.click();
+        h.run();
+        assert_eq!(h.state().translate_state, TranslateState::Idle);
+        assert_eq!(h.state().translate_generation, 0);
+        assert!(calls.lock().unwrap().is_empty());
+        h.state_mut().text = "中文内容".into();
+        h.run();
+        assert!(!h.get_by_label("翻译").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn google_translation_is_default_and_works_without_keys() {
+        if !tianruo_windows_platform::TRANSLATE_SUPPORTED {
+            return;
+        }
+        let mut app = Desktop {
+            text: "中文内容".into(),
+            ..Default::default()
+        };
+        assert_eq!(app.settings.translate_provider, TranslateProvider::Google);
+        let calls = enable_google_translation(&mut app, "EN:");
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译").click();
+        h.run();
+        pump_until(&mut h, Duration::from_secs(5), |app| {
+            matches!(app.translate_state, TranslateState::Ready { .. })
+        });
+        h.run();
+        h.get_by_label("译文 · 谷歌翻译 → 英文");
+        h.get_by_label("EN:中文内容");
+        assert_eq!(*calls.lock().unwrap(), vec![vec!["中文内容".to_owned()]]);
+        assert_eq!(h.state().text, "中文内容");
+    }
+
+    #[test]
+    fn settings_translation_service_defaults_to_google_and_switches_to_baidu() {
+        let mut app = Desktop::default();
+        app.open_settings();
+        let mut h = harness_for(app);
+        h.run();
+        h.get_by_label("翻译服务 谷歌 google").scroll_to_me();
+        h.run();
+        assert_eq!(
+            h.state().settings_draft.translate_provider,
+            TranslateProvider::Google
+        );
+        h.get_by_label("隐私确认").scroll_to_me();
+        h.run();
+        h.get_by_label("我已知晓文字将发送至谷歌翻译");
+        h.get_by_label("翻译服务 谷歌 google").scroll_to_me();
+        h.run();
+        h.get_by_label("翻译服务 百度 baidu").click();
+        h.run();
+        assert_eq!(
+            h.state().settings_draft.translate_provider,
+            TranslateProvider::Baidu
+        );
+        h.get_by_label("隐私确认").scroll_to_me();
+        h.run();
+        h.get_by_label("我已知晓文字将发送至百度翻译");
     }
 }

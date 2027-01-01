@@ -6,8 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 use tianruo_paddle_ocr::ModelSize;
+use tianruo_translate::{TranslateProvider, TranslateTarget};
 
 const MAX_CPU_THREADS: usize = 256;
+/// 翻译 AppID 的最大长度（百度开放平台为 16 位数字，这里留出余量）。
+const MAX_APP_ID_LEN: usize = 32;
 const HISTORY_LIMIT: std::ops::RangeInclusive<usize> = 1..=1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +22,10 @@ pub struct Settings {
     pub append_newline: bool,
     pub history_limit: usize,
     pub merge_lines: bool,
+    pub(crate) translate_provider: TranslateProvider,
+    pub(crate) translate_target: TranslateTarget,
+    pub(crate) translate_app_id: String,
+    pub(crate) translate_consent: bool,
 }
 
 /// 某个设置字段的中文校验错误，`field` 与 settings.ini 中的键一致。
@@ -51,6 +58,10 @@ impl Default for Settings {
             append_newline: false,
             history_limit: 20,
             merge_lines: false,
+            translate_provider: TranslateProvider::Google,
+            translate_target: TranslateTarget::Auto,
+            translate_app_id: String::new(),
+            translate_consent: false,
         }
     }
 }
@@ -94,6 +105,40 @@ fn validate_history_limit(limit: usize) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn validate_app_id(app_id: &str) -> io::Result<()> {
+    if app_id.len() > MAX_APP_ID_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("翻译 AppID 不能超过 {MAX_APP_ID_LEN} 个字符"),
+        ));
+    }
+    if !app_id.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "翻译 AppID 只能包含英文字母和数字",
+        ));
+    }
+    Ok(())
+}
+
+fn translate_provider(value: &str) -> io::Result<TranslateProvider> {
+    TranslateProvider::parse(value).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "翻译服务只能设置为 off、google 或 baidu",
+        )
+    })
+}
+
+fn translate_target(value: &str) -> io::Result<TranslateTarget> {
+    TranslateTarget::parse(value).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "翻译目标语言只能设置为 auto、zh、en、ja 或 ko",
+        )
+    })
 }
 
 fn validate_directory(directory: &str) -> io::Result<()> {
@@ -309,6 +354,45 @@ impl Settings {
                         parse_number,
                     )
                 }
+                "translate_provider" => {
+                    settings.translate_provider = read_value(
+                        "translate_provider",
+                        value,
+                        defaults.translate_provider,
+                        &mut report.warnings,
+                        translate_provider,
+                    )
+                }
+                "translate_target" => {
+                    settings.translate_target = read_value(
+                        "translate_target",
+                        value,
+                        defaults.translate_target,
+                        &mut report.warnings,
+                        translate_target,
+                    )
+                }
+                "translate_app_id" => {
+                    settings.translate_app_id = read_value(
+                        "translate_app_id",
+                        value,
+                        defaults.translate_app_id.clone(),
+                        &mut report.warnings,
+                        |value| {
+                            validate_app_id(value)?;
+                            Ok(value.into())
+                        },
+                    )
+                }
+                "translate_consent" => {
+                    settings.translate_consent = read_value(
+                        "translate_consent",
+                        value,
+                        defaults.translate_consent,
+                        &mut report.warnings,
+                        parse_number,
+                    )
+                }
                 _ => {}
             }
         }
@@ -322,6 +406,7 @@ impl Settings {
             ("cpu_threads", validate_threads(self.cpu_threads)),
             ("history_limit", validate_history_limit(self.history_limit)),
             ("directory", validate_directory(&self.directory)),
+            ("translate_app_id", validate_app_id(&self.translate_app_id)),
         ] {
             if let Err(error) = result {
                 errors.push(FieldError {
@@ -384,6 +469,14 @@ impl Settings {
             writeln!(file, "append_newline={}", self.append_newline)?;
             writeln!(file, "history_limit={}", self.history_limit)?;
             writeln!(file, "merge_lines={}", self.merge_lines)?;
+            writeln!(
+                file,
+                "translate_provider={}",
+                self.translate_provider.as_str()
+            )?;
+            writeln!(file, "translate_target={}", self.translate_target.as_str())?;
+            writeln!(file, "translate_app_id={}", self.translate_app_id)?;
+            writeln!(file, "translate_consent={}", self.translate_consent)?;
             file.sync_all()?;
             drop(file);
             fs::rename(&temp, path)
@@ -590,6 +683,11 @@ mod tests {
             ("directory", "bad\0path"),
             ("directory", "bad\rpath"),
             ("directory", "bad|path"),
+            ("translate_provider", "deepl"),
+            ("translate_target", "fr"),
+            ("translate_app_id", "bad id"),
+            ("translate_app_id", &"9".repeat(33)),
+            ("translate_consent", "yes"),
         ] {
             fs::write(&file.0, format!(
                 "model=tiny\ncpu_threads=4\ndirectory=C:\\模型=本地\nauto_copy=true\nappend_newline=true\nhistory_limit=40\nmerge_lines=true\n{field}={value}"
@@ -603,6 +701,7 @@ mod tests {
                 append_newline: true,
                 history_limit: 40,
                 merge_lines: true,
+                ..Settings::default()
             };
             let defaults = Settings::default();
             match field {
@@ -613,6 +712,10 @@ mod tests {
                 "append_newline" => expected.append_newline = defaults.append_newline,
                 "history_limit" => expected.history_limit = defaults.history_limit,
                 "merge_lines" => expected.merge_lines = defaults.merge_lines,
+                "translate_provider" => expected.translate_provider = defaults.translate_provider,
+                "translate_target" => expected.translate_target = defaults.translate_target,
+                "translate_app_id" => expected.translate_app_id = defaults.translate_app_id.clone(),
+                "translate_consent" => expected.translate_consent = defaults.translate_consent,
                 _ => unreachable!(),
             }
             assert_eq!(report.settings, expected, "{field}");
@@ -752,7 +855,7 @@ mod tests {
     fn dirty_compares_every_setting() {
         let saved = Settings::default();
         assert!(!saved.clone().dirty(&saved));
-        let mut drafts = vec![saved.clone(); 7];
+        let mut drafts = vec![saved.clone(); 11];
         drafts[0].model = ModelSize::Tiny;
         drafts[1].cpu_threads = 4;
         drafts[2].directory = "models".into();
@@ -760,7 +863,94 @@ mod tests {
         drafts[4].append_newline = true;
         drafts[5].history_limit = 21;
         drafts[6].merge_lines = true;
+        drafts[7].translate_provider = TranslateProvider::Baidu;
+        drafts[8].translate_target = TranslateTarget::En;
+        drafts[9].translate_app_id = "1234567890".into();
+        drafts[10].translate_consent = true;
         assert!(drafts.iter().all(|draft| draft.dirty(&saved)));
+    }
+
+    #[test]
+    fn translation_settings_default_save_read_and_roundtrip() {
+        let file = TestSettings::new("translate");
+        let mut settings = Settings::read(&file.0).unwrap();
+        assert_eq!(settings.translate_provider, TranslateProvider::Google);
+        assert_eq!(settings.translate_target, TranslateTarget::Auto);
+        assert_eq!(settings.translate_app_id, "");
+        assert!(!settings.translate_consent);
+        settings.translate_provider = TranslateProvider::Baidu;
+        settings.translate_target = TranslateTarget::En;
+        settings.translate_app_id = "2026010100000001".into();
+        settings.translate_consent = true;
+        settings.save(&file.0).unwrap();
+        let content = fs::read_to_string(&file.0).unwrap();
+        assert!(content.contains("translate_provider=baidu\n"));
+        assert!(content.contains("translate_target=en\n"));
+        assert!(content.contains("translate_app_id=2026010100000001\n"));
+        assert!(content.contains("translate_consent=true\n"));
+        assert_eq!(Settings::read(&file.0).unwrap(), settings);
+        // 旧版设置文件缺少翻译键时逐项使用默认值，且不产生警告。
+        fs::write(&file.0, "version=1\nmodel=small\nauto_copy=true\n").unwrap();
+        let report = Settings::read_report(&file.0).unwrap();
+        assert_eq!(report.settings, Settings::default());
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn translation_app_id_validation_and_read_fallback() {
+        for valid in ["", "2026010100000001", "abcXYZ123"] {
+            assert!(
+                Settings {
+                    translate_app_id: valid.into(),
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok(),
+                "{valid}"
+            );
+        }
+        for invalid in ["含中文", "with space", "a-b", &"9".repeat(33)] {
+            let errors = Settings {
+                translate_app_id: invalid.into(),
+                ..Default::default()
+            }
+            .validate()
+            .unwrap_err();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].field, "translate_app_id");
+        }
+        let file = TestSettings::new("translate-invalid");
+        fs::write(
+            &file.0,
+            "translate_provider=baidu\ntranslate_target=ja\ntranslate_app_id=2026010100000001\ntranslate_consent=true",
+        )
+        .unwrap();
+        let saved = Settings::read_report(&file.0).unwrap();
+        assert!(saved.warnings.is_empty());
+        assert_eq!(saved.settings.translate_provider, TranslateProvider::Baidu);
+        assert_eq!(saved.settings.translate_target, TranslateTarget::Ja);
+        assert_eq!(saved.settings.translate_app_id, "2026010100000001");
+        assert!(saved.settings.translate_consent);
+        fs::write(&file.0, "translate_provider=deepl\ntranslate_target=fr\ntranslate_app_id=bad id\ntranslate_consent=2")
+            .unwrap();
+        let report = Settings::read_report(&file.0).unwrap();
+        assert_eq!(report.settings, Settings::default());
+        assert_eq!(report.warnings.len(), 4);
+        for (field, _) in [
+            ("translate_provider", ()),
+            ("translate_target", ()),
+            ("translate_app_id", ()),
+            ("translate_consent", ()),
+        ] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains(field)),
+                "{field}: {:?}",
+                report.warnings
+            );
+        }
     }
 
     #[test]

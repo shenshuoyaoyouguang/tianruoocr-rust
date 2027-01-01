@@ -1,6 +1,6 @@
 //! 编辑卡片、空状态和不拦截鼠标的拖拽悬停提示。
 use super::action_bar::{Action, Breakpoint, capture_button};
-use crate::{Desktop, theme::*, widgets::button::secondary_button};
+use crate::{Desktop, TranslateState, theme::*, widgets::button::secondary_button};
 use eframe::egui::{self, Ui};
 
 /// 卡片包裹原生编辑器；文本统计遵循 OcrMetrics 的 chars/lines 定义。
@@ -49,7 +49,25 @@ pub fn editor_card(ui: &mut Ui, app: &mut Desktop, breakpoint: Breakpoint) -> Op
                             });
                             ui.separator();
                         }
-                        app.editor(ui);
+                        if matches!(app.translate_state, TranslateState::Idle) {
+                            app.editor(ui);
+                        } else {
+                            // 译文区固定在卡片底部，编辑器占用其余高度；底部起排保证对照区不被挤出视口。
+                            let translated = ui
+                                .with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                                    let section = super::translate::section(ui, app);
+                                    ui.allocate_ui_with_layout(
+                                        ui.available_size(),
+                                        egui::Layout::top_down(egui::Align::LEFT),
+                                        |ui| app.editor(ui),
+                                    );
+                                    section
+                                })
+                                .inner;
+                            if translated.is_some() {
+                                action = translated;
+                            }
+                        }
                     }
                 });
         });

@@ -4,6 +4,7 @@ members = [
     "crates/evaluator",
     "crates/onnx",
     "crates/paddle-ocr",
+    "crates/translate",
     "crates/windows-platform",
     "apps/desktop",
 ]

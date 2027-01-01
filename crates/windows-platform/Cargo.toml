@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 tianruo-core = { path = "../core" }
+tianruo-translate = { path = "../translate" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", default-features = false, features = [
@@ -14,4 +15,5 @@ windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
     "Win32_System_Com", "Win32_System_SystemInformation",
     "Win32_UI_Shell", "Win32_UI_Shell_Common",
+    "Win32_Networking_WinHttp", "Win32_Security_Credentials",
 ] }

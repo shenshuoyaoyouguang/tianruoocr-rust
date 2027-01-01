@@ -32,6 +32,10 @@ pub enum Action {
     Find,
     History,
     Settings,
+    Translate,
+    CancelTranslate,
+    CopyTranslation,
+    Retranslate,
 }
 
 /// 截图按钮保持固定名称，快捷键只在悬停说明中展示。
@@ -72,6 +76,14 @@ fn text_tools(ui: &mut Ui, has_text: bool, action: &mut Option<Action>) {
     });
 }
 
+/// 翻译按钮的状态与悬停说明；由桌面端根据配置与任务阶段计算。
+#[derive(Clone, Copy, Debug)]
+pub struct TranslateControl<'a> {
+    pub enabled: bool,
+    pub busy: bool,
+    pub tooltip: &'a str,
+}
+
 /// 宽、中布局一排；窄布局两排。按钮尺寸不变，快捷键只在截图按钮悬停时显示。
 pub fn action_bar(
     ui: &mut Ui,
@@ -79,6 +91,7 @@ pub fn action_bar(
     can_capture: bool,
     has_text: bool,
     capture_tooltip: &str,
+    translate: TranslateControl<'_>,
 ) -> Option<Action> {
     let mut action = None;
     egui::Frame::new()
@@ -118,6 +131,24 @@ pub fn action_bar(
                     .clicked()
                 {
                     action = Some(Action::CopyAll);
+                }
+                let translate_label = if translate.busy {
+                    "取消翻译"
+                } else {
+                    "翻译"
+                };
+                let translate_button = ui
+                    .add_enabled_ui(translate.busy || translate.enabled, |ui| {
+                        ghost_button(ui, translate_label)
+                    })
+                    .inner
+                    .on_hover_text(translate.tooltip);
+                if translate_button.clicked() {
+                    action = Some(if translate.busy {
+                        Action::CancelTranslate
+                    } else {
+                        Action::Translate
+                    });
                 }
                 if breakpoint != Breakpoint::Narrow {
                     text_tools(ui, has_text, &mut action);
@@ -178,6 +209,11 @@ mod tests {
                                 true,
                                 true,
                                 "截图识别 (Ctrl+Shift+F4)",
+                                TranslateControl {
+                                    enabled: false,
+                                    busy: false,
+                                    tooltip: "翻译未配置",
+                                },
                             );
                         })
                         .response;
@@ -217,6 +253,11 @@ mod tests {
                         true,
                         state.has_text,
                         "截图快捷键：Ctrl+Shift+F4",
+                        TranslateControl {
+                            enabled: true,
+                            busy: false,
+                            tooltip: "翻译当前文字（发送至谷歌翻译）",
+                        },
                     ) {
                         state.actions.push(action);
                     }
@@ -306,7 +347,7 @@ mod tests {
     fn text_tools_are_reachable_by_keyboard_and_escape_closes_menu() {
         let mut h = action_harness(600.0, true);
         h.run();
-        for _ in 0..4 {
+        for _ in 0..6 {
             h.key_press(egui::Key::Tab);
             h.run();
             if h.get_by_label("文字工具").is_focused() {
