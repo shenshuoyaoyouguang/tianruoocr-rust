@@ -31,6 +31,15 @@ TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small c
 
 On Windows, the desktop, benchmark and tests require the x64 CPU ONNX Runtime (1.31 or newer). Set `ORT_DYLIB_PATH` to the full path of `onnxruntime.dll`, or place the DLL beside the executable. If it is missing or incompatible, replace it at that path and click **重试加载模型**. Both Windows workflows use [the same verified 1.31.0 download](tools/ci/setup-onnxruntime.ps1).
 
+所有目标的 `ort 2.0.0-rc.15` 都关闭默认功能，仅启用 `load-dynamic` 和 `api-31`，构建时不下载或链接 ONNX Runtime。2027-01-01 核查 crates.io 后，最新绑定仍未提供 `api-32`，因此 Windows 下载与打包继续固定 1.31.0；复查条件见 [HANDOFF #47](HANDOFF.md#依赖升级47)。
+
+Linux / macOS 运行测试、桌面程序或 benchmark 前，须自行准备对应平台的 CPU ONNX Runtime 1.31+ 动态库，并将 `ORT_DYLIB_PATH` 指向其完整位置（Linux 为 `libonnxruntime.so`，macOS 为 `libonnxruntime.dylib`）；未设置时由系统查找同名库。仅编译无需安装运行库；先缓存 Rust 依赖，再从仓库根目录运行以下离线构建。`--offline` 只使用本机已有的 Rust 依赖，不负责安装运行库。
+
+```bash
+cargo build -p tianruo-onnx --locked --offline
+cargo tree -p tianruo-onnx -e features --target x86_64-unknown-linux-gnu --locked --offline
+```
+
 The capture shortcut defaults to `Ctrl+Shift+F4`. Set `TIANRUO_OCR_HOTKEY` to another shortcut or `disabled`. Escape alone is reserved for cancelling selection. If another app owns Escape, capture reports the conflict instead of opening an overlay that cannot receive it.
 
 ## Official-model regression

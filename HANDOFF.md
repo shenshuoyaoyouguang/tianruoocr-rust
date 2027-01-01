@@ -145,7 +145,11 @@ cargo run --release -p tianruo-paddle-ocr --features benchmark \
 
 ### 依赖升级（#47）
 
-截至 2026-12-31，[ort](https://crates.io/crates/ort) 最新版本为工作区锁定的 `2.0.0-rc.15`。[ONNX Runtime](https://pypi.org/project/onnxruntime/) 已发布 `1.32.0`，Linux Python 基准使用该版本。Windows Rust 绑定使用 `api-31` 动态加载，[打包脚本](tools/package-runtime.ps1)固定 `1.31.0`。
+T10 结论（2027-01-01）：**受限于 `api-32`，本轮不升级 1.32**。[crates.io 的 ort 版本接口](https://crates.io/api/v1/crates/ort)返回的最新版本仍是工作区锁定的 `2.0.0-rc.15`；发布包 `Cargo.toml` 的 `[features]` 最高为 `api-31`，没有 `api-32`。其 `load-dynamic` 启用 `std`、`preload-dylibs`、`ort-sys/disable-linking`，不包含 `download-binaries`。所有平台现已显式关闭默认功能，仅使用 `load-dynamic` + `api-31`，非 Windows 不再在构建期下载运行库。运行时须预先安装平台对应的 CPU ONNX Runtime 1.31+，通过 `ORT_DYLIB_PATH` 指向动态库，见 [README](README.md#current-prototype)。Windows 的 [CI 下载脚本](tools/ci/setup-onnxruntime.ps1)与[打包脚本](tools/package-runtime.ps1)继续固定 `1.31.0`，来源与 SHA-256 保持原值；`runtime.json` 继续由打包脚本的 `$version` 输出 `1.31.0`。
+
+迁移复核命令：`cargo tree -p tianruo-onnx -e features --target x86_64-unknown-linux-gnu --locked --offline` 不得包含 `download-binaries`、`fetch-models`、`ureq`、`hmac-sha256`、`lzma-rust2`；依赖已缓存后，`cargo build -p tianruo-onnx --locked --offline` 无需运行库即可编译。Windows CI 已加入同一依赖树检查。T10 验证覆盖 Windows 全量测试、MSVC 检查、release 构建与已安装 small 真模型回归；原始输出随 T10 交付报告保存，不将模型或本机配置入库。Linux/macOS 原生编译与运行未在本机验证；依赖树检查不能代替这些平台的运行测试。
+
+复查条件：crates.io 发布具有 `api-32` 的绑定版本时再评估 1.32 升级；只更新迁移必需的包，并同时核对两份脚本的版本、官方来源、归档及各文件 SHA-256、`runtime.json` 和加载错误提示。由于本轮没有更换运行库，未运行 1.31→1.32 的 small 1/2 线程各 ≥7 次性能比较；不能据此声明 1.32 无退化。升级时须补做这些比较，并记录实际加载版本及 p50/p95/RSS。
 
 升级绑定或运行库前后，在同机、同模型和同输入下记录实际加载版本，比较 p50、p95 和 RSS。合入前需通过 Linux 工作区测试、Windows MSVC 目标检查和原生 release 构建、官方 tiny/small/medium 回归及启用方向模型的集成测试。更换 Windows DLL 时同步核对来源、版本和 SHA-256。
 
