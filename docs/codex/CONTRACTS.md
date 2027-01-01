@@ -160,7 +160,7 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 ```
 
 - `Desktop::record_history(&mut self, text: Arc<str>, metrics: OcrMetrics)` 为最终唯一写历史入口：T04B 先以 `fn record_history(&mut self, text: &str)` 收敛旧逻辑并注释 `INTEGRATION(T06B)`；T06B 合并后改为接收 `Arc<str>` + metrics，在函数内部读取时间并更新调用点。`trim_history` 读取 `settings.history_limit`。
-- `panels/feedback.rs`（T04B）：`pub fn area(ui: &mut egui::Ui, model: &FeedbackModel, toast: &ToastState, detail_open: &mut bool) -> Option<FeedbackAction>`，其中 `FeedbackAction { RetryLoad, RevealModelDir, RetryRequest, CancelRecognition, Dismiss(usize) }` 由 T04B 定义；绘制状态胶囊 + 进度条 + Alert 列表（含路径等宽滚动与错误详情折叠）+ 取消按钮。
+- `panels/feedback.rs`（T04B）：`pub fn area(ui: &mut egui::Ui, model: &FeedbackModel, toast: &ToastState, detail_open: &mut bool) -> Option<FeedbackAction>`，其中 `FeedbackAction { RetryLoad, RevealModelDir, RetryRequest, CancelRecognition, Dismiss(usize) }` 由 T04B 定义；绘制进度条 + Alert 列表（含路径等宽滚动与错误详情折叠）+ 取消按钮。状态胶囊只由 `header` 消费同一 `FeedbackModel.pill` 绘制一次，`area` 不重复绘制；Toast 仍由次级层入口末尾唯一绘制。
 - `panels/settings_modal.rs` / `legacy_modal.rs`（T07B）：签名为 `pub fn show(ctx: &egui::Context, ... ) -> Option<SettingsModalAction>`（owner 可细化），通过 `egui::Modal` 全屏上下文层渲染，不依赖主窗口布局。
 - 主窗口（T03B）在 `ui()` 中保留 `self.windows(ui.ctx())` 作为次级层入口；W3 时旧浮动窗仍可显示，W4 由 T04B/T06B/T07B 逐步替换成抽屉/模态。
 
@@ -200,3 +200,5 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | W3 解决 T07B 独立编译与 Layer 单一真值的边界冲突：允许 T07B 在旧 ui() 中仅把设置/导入两个 toggle_value 调用改成按钮点击后调用 open_settings/open_import，保持原文案与位置，不重排布局、不改其它操作。G3 合并时主代理保留 T03B 新布局并将对应动作接到这两个方法；不保留 show_settings/show_legacy_import 可写兼容布尔 | 主代理预检裁决 | T03B、T07B、T09 |
 | 2027-01-01 | W3 几何与交互矛盾收口：操作栏优先满足明确总高56与主按钮高36，垂直居中（上下10），覆盖“上下12”的算术冲突及HTML自增高度；品牌字取正式尺寸表13。查找栏按编辑卡片实际可用宽度换行，保证720窗口同时开288抽屉时仍可操作；主窗口断点规则不变。设置脏草稿的取消/Esc/X按T07B明确要求直接丢弃并关闭，不增加设计稿中的二次确认，恢复默认仍只改草稿 | 主代理、并行设计审计 | T03B、T07B、T06B、T09、最终验收 |
 | 2027-01-01 | T04B 替换旧 EngineState 时，可在 windows() 的旧版参数 Apply 分支内最小适配新引擎存储访问与Ready守卫；保留T07B的校验、会话应用、反馈和Layer关闭语义，不改模态文件/布局。此项属于消除旧状态类型的必需接线，不扩大其它windows职责。热重载不得用非阻塞Drop等同等待旧推理退出，后台shutdown完成前不放行新worker推理 | 主代理、接口与OCR语义审计 | T04B、T07B、T09 |
+| 2027-01-01 | W3/W4 单一绘制位置：header只接PillModel并绘制唯一状态胶囊，feedback::area保留冻结签名但只绘制进度/Alert/取消，覆盖原“area含胶囊”的重复职责；两者来自同一FeedbackModel。窄屏复制全部按UI_DESIGN §6常驻第二行，其余合并/查找操作收更多，覆盖T03B任务中“四项全部收入更多”的简写；查找栏明确总高44优先 | 主代理、接口/设计审计 | T03B、T04B、T06B、T09 |
+| 2027-01-01 | T07B 删除旧Settings::ui及迁移启动load_report时，可同步删除仅供旧UI使用的egui导入、更新settings模块说明，并给仍保留兼容的load/read入口加带原因的dead_code标记；不改解析/校验/保存逻辑或原测试 | T07B申请、主代理批准 | T07B、T09 |
