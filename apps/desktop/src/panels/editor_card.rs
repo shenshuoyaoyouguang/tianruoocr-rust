@@ -25,9 +25,13 @@ pub fn editor_card(ui: &mut Ui, app: &mut Desktop, breakpoint: Breakpoint) -> Op
                         && app.pending.is_none()
                         && app.decoding.is_none()
                         && !app.search.open
+                        && !app.editor_open
                     {
-                        action = empty_state(ui, breakpoint, app.can_capture());
+                        action =
+                            empty_state(ui, breakpoint, app.can_capture(), &mut app.editor_open);
                     } else {
+                        // 一旦进入原生编辑器，清空文本也保留控件、焦点和撤销记录。
+                        app.editor_open = true;
                         if !app.text.is_empty() {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -56,7 +60,12 @@ pub fn editor_card(ui: &mut Ui, app: &mut Desktop, breakpoint: Breakpoint) -> Op
     action
 }
 
-fn empty_state(ui: &mut Ui, breakpoint: Breakpoint, can_capture: bool) -> Option<Action> {
+fn empty_state(
+    ui: &mut Ui,
+    breakpoint: Breakpoint,
+    can_capture: bool,
+    editor_open: &mut bool,
+) -> Option<Action> {
     let mut action = None;
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = SPACE_1 / 2.0;
@@ -71,7 +80,16 @@ fn empty_state(ui: &mut Ui, breakpoint: Breakpoint, can_capture: bool) -> Option
                 .small()
                 .color(TEXT_TERTIARY),
         );
-        kbd(ui, "Ctrl+Shift+F4");
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| {
+                kbd(ui, "Ctrl+Shift+F4");
+                if ui.link("在此粘贴或编辑文字").clicked() {
+                    *editor_open = true;
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
         ui.add_space(SPACE_1 / 2.0);
         let mut buttons = |ui: &mut Ui| {
             if capture_button(ui, can_capture) {

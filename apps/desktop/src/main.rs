@@ -130,6 +130,7 @@ struct Desktop {
     history: VecDeque<String>,
     show_history: bool,
     hovering_files: bool,
+    editor_open: bool,
     search: editor::Search,
     settings: settings::Settings,
     show_settings: bool,
@@ -1145,6 +1146,68 @@ mod tests {
         harness.get_by_role(Role::MultilineTextInput).type_text("X");
         harness.run();
         assert_eq!(harness.state().text, "Invoice 12345 paidX");
+    }
+
+    #[test]
+    fn clearing_text_keeps_native_editor_focus_input_paste_and_undo() {
+        use egui::accesskit::Role;
+        let mut harness = harness_for(Desktop {
+            text: "原有文字".into(),
+            ..Default::default()
+        });
+        harness.run();
+        harness.get_by_role(Role::MultilineTextInput).click();
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness.key_press(egui::Key::Backspace);
+        harness.run();
+        assert_eq!(harness.state().text, "");
+        harness.run_steps(3);
+        assert!(harness.get_by_role(Role::MultilineTextInput).is_focused());
+        assert!(harness.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == "在此粘贴或编辑文字")
+        }));
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run();
+        assert_eq!(harness.state().text, "原有文字");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run();
+        harness.key_press(egui::Key::Backspace);
+        harness.run();
+        harness
+            .get_by_role(Role::MultilineTextInput)
+            .type_text("新输入");
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Paste("粘贴文字".into()));
+        harness.run();
+        assert_eq!(harness.state().text, "新输入粘贴文字");
+        assert!(harness.get_by_role(Role::MultilineTextInput).is_focused());
+    }
+
+    #[test]
+    fn initial_empty_state_can_open_native_editor() {
+        use egui::accesskit::Role;
+        let mut harness = harness_for(Desktop::default());
+        harness.set_size(egui::vec2(420.0, 360.0));
+        harness.run();
+        harness.get_by_label("拖入图片，或框选屏幕文字");
+        let entry = harness.get_by_label("在此粘贴或编辑文字");
+        assert!(entry.rect().bottom() <= 360.0);
+        entry.click();
+        harness.run();
+        harness.get_by_role(Role::MultilineTextInput).click();
+        harness.run();
+        harness
+            .get_by_role(Role::MultilineTextInput)
+            .type_text("初次编辑");
+        harness.run();
+        assert_eq!(harness.state().text, "初次编辑");
+        assert!(!harness.state().search.open);
     }
 
     #[test]
