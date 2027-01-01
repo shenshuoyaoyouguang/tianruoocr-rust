@@ -6,10 +6,17 @@ pub use image_load::read_image;
 
 use image::{Rgb, RgbImage, imageops::interpolate_bilinear};
 use serde::Deserialize;
-use std::{fmt, fs::File, io::BufReader, path::Path, str::FromStr};
+use std::{
+    fmt,
+    fs::File,
+    io::BufReader,
+    path::Path,
+    str::FromStr,
+    time::{Duration, Instant},
+};
 use tianruo_core::{
-    ImageInput, OcrBackend, OcrCancellation, OcrControl, OcrError, OcrEvent, OcrOptions,
-    OcrRequest, OcrResult, OcrStage, PixelFormat, Point, TextBlock,
+    ImageInput, OcrBackend, OcrCancellation, OcrControl, OcrError, OcrEvent, OcrMetrics,
+    OcrOptions, OcrRequest, OcrResult, OcrStage, PixelFormat, Point, TextBlock,
 };
 use tianruo_onnx::OnnxSession;
 
@@ -173,7 +180,9 @@ impl OcrBackend for PaddleOcr {
         request: &OcrRequest,
         control: &OcrControl<'_>,
     ) -> Result<OcrResult, OcrError> {
+        let started = Instant::now();
         request.options.validate()?;
+        let detect_started = Instant::now();
         let boxes = detect_with_control(control, || {
             bgr_into(&request.image, &mut self.image);
             detect::detect(
@@ -184,6 +193,8 @@ impl OcrBackend for PaddleOcr {
                 control,
             )
         })?;
+        let detect_time = detect_started.elapsed();
+        let recognize_started = Instant::now();
         let blocks = recognize_boxes(control, boxes, |points| {
             let width = crop_with_control(
                 &self.image,
@@ -199,10 +210,32 @@ impl OcrBackend for PaddleOcr {
                 |shape, data| decode(shape, data, &self.labels),
             )
         })?;
-        Ok(OcrResult {
-            generation: request.generation,
+        let recognize_time = recognize_started.elapsed();
+        Ok(result_with_metrics(
+            request.generation,
             blocks,
-        })
+            started,
+            detect_time,
+            recognize_time,
+        ))
+    }
+}
+
+fn result_with_metrics(
+    generation: tianruo_core::Generation,
+    blocks: Vec<TextBlock>,
+    started: Instant,
+    detect_time: Duration,
+    recognize_time: Duration,
+) -> OcrResult {
+    let mut metrics = OcrMetrics::from_blocks(&blocks);
+    metrics.detect_ms = detect_time.as_millis() as u64;
+    metrics.recognize_ms = recognize_time.as_millis() as u64;
+    metrics.total_ms = started.elapsed().as_millis() as u64;
+    OcrResult {
+        generation,
+        blocks,
+        metrics,
     }
 }
 
@@ -414,6 +447,91 @@ fn decode(shape: &[i64], data: &[f32], labels: &[String]) -> Result<(String, f32
 mod tests {
     use super::*;
 
+    fn assert_result_metrics(result: &OcrResult) {
+        let metrics = result.metrics;
+        let text = result.text();
+        assert_eq!(metrics.blocks, result.blocks.len());
+        assert_eq!(metrics.chars, text.chars().count());
+        assert_eq!(metrics.lines, text.lines().count());
+        assert!(
+            metrics
+                .confidence
+                .is_some_and(|value| (0.0..=1.0).contains(&value))
+        );
+        assert!(metrics.total_ms + 1 >= metrics.detect_ms + metrics.recognize_ms);
+    }
+
+    fn assert_same_recognition(first: &OcrResult, next: &OcrResult) {
+        assert_eq!(first.generation, next.generation);
+        assert_eq!(first.blocks, next.blocks);
+        assert_eq!(
+            (
+                first.metrics.blocks,
+                first.metrics.chars,
+                first.metrics.lines,
+                first.metrics.confidence
+            ),
+            (
+                next.metrics.blocks,
+                next.metrics.chars,
+                next.metrics.lines,
+                next.metrics.confidence
+            ),
+        );
+        assert_result_metrics(first);
+        assert_result_metrics(next);
+    }
+
+    #[test]
+    fn result_metrics_preserve_text_and_truncate_stage_milliseconds() {
+        let started = Instant::now() - Duration::from_millis(20);
+        let result = result_with_metrics(
+            tianruo_core::Generation(9),
+            vec![
+                TextBlock {
+                    text: "😀a".into(),
+                    points: [Point::default(); 4],
+                    confidence: 0.5,
+                },
+                TextBlock {
+                    text: "ab\ncd\n".into(),
+                    points: [Point::default(); 4],
+                    confidence: 1.0,
+                },
+            ],
+            started,
+            Duration::from_micros(2750),
+            Duration::from_micros(3500),
+        );
+        assert_eq!(result.generation, tianruo_core::Generation(9));
+        assert_eq!(result.text(), "😀a\nab\ncd\n");
+        let metrics = result.metrics;
+        assert_eq!((metrics.blocks, metrics.chars, metrics.lines), (2, 9, 3));
+        assert_eq!(metrics.chars, result.text().chars().count());
+        assert_eq!(metrics.lines, result.text().lines().count());
+        assert!((metrics.confidence.unwrap() - 0.875).abs() < 1e-6);
+        assert_eq!((metrics.detect_ms, metrics.recognize_ms), (2, 3));
+        assert!(metrics.total_ms >= 20);
+        assert!(metrics.total_ms + 1 >= metrics.detect_ms + metrics.recognize_ms);
+    }
+
+    #[test]
+    fn result_metrics_allow_empty_detection_without_confidence() {
+        let result = result_with_metrics(
+            tianruo_core::Generation(3),
+            Vec::new(),
+            Instant::now(),
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert_eq!(result.text(), "");
+        let metrics = result.metrics;
+        assert_eq!((metrics.blocks, metrics.chars, metrics.lines), (0, 0, 0));
+        assert_eq!(metrics.confidence, None);
+        assert_eq!((metrics.detect_ms, metrics.recognize_ms), (0, 0));
+        assert!(metrics.total_ms + 1 >= metrics.detect_ms + metrics.recognize_ms);
+    }
+
     #[test]
     fn progress_and_cancellation_never_return_partial_blocks() {
         use std::sync::Mutex;
@@ -581,7 +699,7 @@ mod tests {
         let second = engine
             .recognize_with(&request, &OcrControl::new(&cancellation, &report))
             .unwrap();
-        assert_eq!(first, second);
+        assert_same_recognition(&first, &second);
         assert_eq!(
             pointers,
             (
@@ -612,7 +730,7 @@ mod tests {
             engine.recognize_with(&request, &OcrControl::new(&cancellation, &cancel_second)),
             Err(OcrError::Cancelled)
         );
-        assert_eq!(engine.recognize(&request).unwrap(), first);
+        assert_same_recognition(&first, &engine.recognize(&request).unwrap());
         let before = |event| {
             if event == OcrEvent::Detecting {
                 cancellation.cancel();

@@ -287,6 +287,7 @@ mod tests {
                 Ok(OcrResult {
                     generation: request.generation,
                     blocks: vec![],
+                    metrics: crate::OcrMetrics::default(),
                 })
             }
         }
@@ -415,6 +416,7 @@ mod tests {
             Ok(OcrResult {
                 generation: request.generation,
                 blocks: Vec::new(),
+                metrics: crate::OcrMetrics::default(),
             })
         }
     }
@@ -529,6 +531,7 @@ mod tests {
                 Ok(OcrResult {
                     generation,
                     blocks: Vec::new(),
+                    metrics: crate::OcrMetrics::default(),
                 })
             }
         }

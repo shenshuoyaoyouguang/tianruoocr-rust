@@ -652,6 +652,7 @@ mod tests {
     fn result_with_text(request: &OcrRequest, text: &str) -> OcrResult {
         OcrResult {
             generation: request.generation,
+            metrics: tianruo_core::OcrMetrics::default(),
             blocks: vec![TextBlock {
                 text: text.into(),
                 points: [Point::default(); 4],
@@ -919,6 +920,7 @@ mod tests {
                 Ok(OcrResult {
                     generation: request.generation,
                     blocks: Vec::new(),
+                    metrics: tianruo_core::OcrMetrics::default(),
                 })
             })),
             ..Default::default()
@@ -1085,6 +1087,7 @@ mod tests {
             generation: Generation(generation),
             result: Ok(OcrResult {
                 generation: Generation(generation),
+                metrics: tianruo_core::OcrMetrics::default(),
                 blocks: vec![tianruo_core::TextBlock {
                     text: text.into(),
                     points: Default::default(),

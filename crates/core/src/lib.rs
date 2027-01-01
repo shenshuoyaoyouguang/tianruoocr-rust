@@ -1,4 +1,4 @@
-//! Platform-independent input and output contract for local OCR engines.
+//! 本地 OCR 引擎的平台无关输入、输出契约；结果指标由后端计时并按最终文本汇总。
 
 mod image;
 mod worker;
@@ -78,24 +78,85 @@ pub struct TextBlock {
     pub confidence: f32,
 }
 
+/// 一次识别的耗时与文本指标；文本统计和置信度由最终阅读顺序中的块汇总。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OcrMetrics {
+    /// 从开始处理请求到构造结果的总耗时，按 `as_millis() as u64` 截断为毫秒。
+    /// 包含检测、裁剪和识别；允许 `total_ms + 1 >= detect_ms + recognize_ms` 的取整误差。
+    pub total_ms: u64,
+    /// 检测调用段耗时，按 `as_millis() as u64` 截断为毫秒。
+    pub detect_ms: u64,
+    /// 裁剪和识别循环段耗时，按 `as_millis() as u64` 截断为毫秒。
+    pub recognize_ms: u64,
+    /// 最终文本块数量，等于 `OcrResult::blocks.len()`。
+    pub blocks: usize,
+    /// `OcrResult::text().chars().count()`，按 Unicode 字符计数，包含块内和块间换行符。
+    pub chars: usize,
+    /// 最终文本为空时为 0，否则等于 `OcrResult::text().lines().count()`。
+    /// CRLF 按一处换行处理，末尾换行不额外增加一行。
+    pub lines: usize,
+    /// 以每块 `text.chars().count()` 为权重的置信度平均值，保持后端原始量纲。
+    /// 无块或所有块文本均为空时为 `None`；空文本块不参与加权。
+    pub confidence: Option<f32>,
+}
+
+impl OcrMetrics {
+    /// 按与 [`OcrResult::text`] 完全相同的拼接结果汇总文本指标。
+    /// 三个耗时字段初始为 0，由后端填入真实计时。
+    pub fn from_blocks(blocks: &[TextBlock]) -> Self {
+        let text = blocks_text(blocks);
+        let mut weight = 0;
+        let mut weighted_confidence = 0.0;
+        for block in blocks {
+            let chars = block.text.chars().count();
+            if chars > 0 {
+                weight += chars;
+                weighted_confidence += f64::from(block.confidence) * chars as f64;
+            }
+        }
+        Self {
+            blocks: blocks.len(),
+            chars: text.chars().count(),
+            lines: if text.is_empty() {
+                0
+            } else {
+                text.lines().count()
+            },
+            confidence: if weight > 0 {
+                Some((weighted_confidence / weight as f64) as f32)
+            } else {
+                None
+            },
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct OcrResult {
     pub generation: Generation,
     /// Backend reading order, including vertical and multi-column layouts.
     pub blocks: Vec<TextBlock>,
+    /// 后端提供的识别耗时及与最终文本一致的汇总指标。
+    pub metrics: OcrMetrics,
 }
 
 impl OcrResult {
+    /// 按后端阅读顺序在块间插入一个换行符，保留块内全部字符和换行。
     pub fn text(&self) -> String {
-        let mut text = String::new();
-        for (index, block) in self.blocks.iter().enumerate() {
-            if index > 0 {
-                text.push('\n');
-            }
-            text.push_str(&block.text);
-        }
-        text
+        blocks_text(&self.blocks)
     }
+}
+
+fn blocks_text(blocks: &[TextBlock]) -> String {
+    let mut text = String::new();
+    for (index, block) in blocks.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str(&block.text);
+    }
+    text
 }
 
 /// Join wrapped OCR lines, keeping sentence and paragraph boundaries.
@@ -314,6 +375,98 @@ pub trait OcrBackend: Send {
 mod tests {
     use super::*;
 
+    fn metric_blocks(values: &[(&str, f32)]) -> Vec<TextBlock> {
+        values
+            .iter()
+            .map(|&(text, confidence)| TextBlock {
+                text: text.into(),
+                points: [Point::default(); 4],
+                confidence,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn metrics_default_has_zero_counts_and_no_confidence() {
+        assert_eq!(
+            OcrMetrics::default(),
+            OcrMetrics {
+                total_ms: 0,
+                detect_ms: 0,
+                recognize_ms: 0,
+                blocks: 0,
+                chars: 0,
+                lines: 0,
+                confidence: None,
+            }
+        );
+    }
+
+    #[test]
+    fn metrics_counts_match_text_for_unicode_and_line_boundaries() {
+        for (values, expected, chars, lines) in [
+            (vec![], "", 0, 0),
+            (vec![("", 1.0)], "", 0, 0),
+            (vec![("", 1.0), ("", 1.0)], "\n", 1, 1),
+            (vec![("", 1.0), ("", 1.0), ("", 1.0)], "\n\n", 2, 2),
+            (vec![("尾\n", 1.0)], "尾\n", 2, 1),
+            (vec![("a\r\nb", 1.0)], "a\r\nb", 4, 2),
+            (vec![("a\r\n", 1.0), ("😀", 1.0)], "a\r\n\n😀", 5, 3),
+            (
+                vec![("中😀\n甲", 0.5), ("乙\r\n丙\n", 1.0)],
+                "中😀\n甲\n乙\r\n丙\n",
+                10,
+                4,
+            ),
+        ] {
+            let blocks = metric_blocks(&values);
+            let metrics = OcrMetrics::from_blocks(&blocks);
+            let result = OcrResult {
+                generation: Generation(7),
+                blocks,
+                metrics,
+            };
+            assert_eq!(result.text(), expected);
+            assert_eq!(metrics.blocks, values.len());
+            assert_eq!((metrics.chars, metrics.lines), (chars, lines));
+            assert_eq!(metrics.chars, result.text().chars().count());
+            assert_eq!(metrics.lines, result.text().lines().count());
+            assert_eq!(
+                (metrics.total_ms, metrics.detect_ms, metrics.recognize_ms),
+                (0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn metrics_confidence_is_weighted_by_unicode_character_count() {
+        for values in [
+            [("ab", 0.5), ("abcdef", 1.0)],
+            [("😀a", 0.5), ("abcdef", 1.0)],
+        ] {
+            let metrics = OcrMetrics::from_blocks(&metric_blocks(&values));
+            assert!((metrics.confidence.unwrap() - 0.875).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn metrics_confidence_ignores_empty_blocks_and_handles_zero_weight() {
+        for values in [vec![], vec![("", 0.2)], vec![("", 0.2), ("", 0.8)]] {
+            assert_eq!(
+                OcrMetrics::from_blocks(&metric_blocks(&values)).confidence,
+                None
+            );
+        }
+        let metrics = OcrMetrics::from_blocks(&metric_blocks(&[("", 0.9), ("ab", 0.5)]));
+        assert_eq!(metrics.confidence, Some(0.5));
+    }
+
+    #[test]
+    fn metrics_confidence_preserves_backend_scale() {
+        let metrics = OcrMetrics::from_blocks(&metric_blocks(&[("a", 2.0), ("b", 4.0)]));
+        assert_eq!(metrics.confidence, Some(3.0));
+    }
+
     #[test]
     fn cancellation_registration_race_delivers_without_holding_callback_lock() {
         use std::sync::{Barrier, atomic::AtomicUsize};
@@ -491,6 +644,7 @@ mod tests {
                     confidence: 1.0,
                 })
                 .collect(),
+            metrics: OcrMetrics::default(),
         };
         assert_eq!(result.text(), "右\n左");
     }
