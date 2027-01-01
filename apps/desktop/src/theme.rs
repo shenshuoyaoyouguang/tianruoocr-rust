@@ -545,4 +545,82 @@ mod tests {
         apply(&ctx);
         assert_eq!(first, ctx.global_style());
     }
+
+    fn show_named_styles(ui: &mut egui::Ui, text: &mut String) {
+        // 实际解析并绘制命名样式，缺失时应与编辑器消费方一样直接失败。
+        let label = ui.label("识别正文");
+        ui.add(egui::TextEdit::multiline(text).font(style_editor()))
+            .labelled_by(label.id);
+        ui.label(egui::RichText::new("对话框标题").text_style(style_dialog_title()));
+        assert_eq!(style_editor().resolve(ui.style()).size, 15.0);
+        assert_eq!(style_dialog_title().resolve(ui.style()).size, 17.0);
+        assert_eq!(ui.ctx().theme(), egui::Theme::Light);
+        assert!(!ui.visuals().dark_mode);
+        assert_eq!(ui.visuals().panel_fill, CANVAS);
+        assert_eq!(ui.visuals().window_fill, SURFACE);
+        assert_eq!(ui.visuals().window_shadow, SHADOW_DIALOG);
+        assert_eq!(ui.spacing().interact_size, Vec2::splat(BTN_MD));
+    }
+
+    #[test]
+    fn apply_keeps_named_styles_and_light_visuals_across_frames() {
+        for initial_theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(initial_theme);
+            ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            apply(&ctx);
+            let mut text = "识别正文".to_owned();
+            // 系统主题随输入变化时，应用锁定的浅色主题仍须保持。
+            for system_theme in [Some(egui::Theme::Dark), Some(egui::Theme::Light), None] {
+                let input = egui::RawInput {
+                    system_theme,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| show_named_styles(ui, &mut text));
+                // 此测试只核对布局与样式，不上传文字纹理。
+                output.textures_delta.clear();
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct NamedStylesApp {
+        frames: usize,
+        text: String,
+    }
+
+    impl eframe::App for NamedStylesApp {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            show_named_styles(ui, &mut self.text);
+            self.frames += 1;
+        }
+    }
+
+    #[test]
+    fn apply_in_eframe_creation_keeps_named_styles_on_later_frames() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            // kittest 会在创建闭包之后重新选择主题，须与应用的浅色启动一致。
+            .with_theme(egui::Theme::Light)
+            .build_eframe(|cc| {
+                apply(&cc.egui_ctx);
+                NamedStylesApp::default()
+            });
+        let initial_frames = harness.state().frames;
+        harness.run_steps(3);
+        assert!(harness.state().frames >= initial_frames + 3);
+        harness.get_by_label("对话框标题");
+    }
+
+    #[test]
+    fn apply_preserves_inactive_dark_style() {
+        let ctx = egui::Context::default();
+        let dark_style = ctx.style_of(egui::Theme::Dark);
+        apply(&ctx);
+        assert_eq!(ctx.style_of(egui::Theme::Dark), dark_style);
+        assert!(!dark_style.text_styles.contains_key(&style_editor()));
+        assert!(!dark_style.text_styles.contains_key(&style_dialog_title()));
+    }
 }
