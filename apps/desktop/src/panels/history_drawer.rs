@@ -3,6 +3,8 @@
 //! 调用方将宽度限制为 theme::DRAWER_WIDTH（288），并在窗口宽度不足 720 时
 //! 改用覆盖层；本模块不改变编辑区几何或 show_history。关闭入口由主窗口提供。
 //! 清空确认存于当前 Ui 的临时状态，三秒无操作自动收起，传入 now 可无等待测试。
+//! 条目默认收起操作，仅悬停、当前条目或键盘焦点在条目内时显示；摘要是有名称的
+//! 键盘入口，Tab 可继续进入显示出的按钮，焦点移到按钮后不会使其消失。
 //! INTEGRATION(T04B)：本模块只返回动作；主界面负责 copy_with_toast、载入后清
 //! pending/search、清空回执与 AdjustLimit 打开设置，不在渲染函数操作识别生命周期。
 
@@ -14,7 +16,10 @@ use crate::{
     widgets::{self, ButtonKind, ButtonSize},
 };
 use eframe::egui::{self, RichText};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tianruo_windows_platform::LocalDateTime;
 
 const CLEAR_CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
@@ -29,6 +34,10 @@ pub fn show(
     now_local: LocalDateTime,
 ) -> Option<HistoryAction> {
     let mut action = None;
+    let current_id = ui.make_persistent_id("history_current_entry");
+    let current = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<(Instant, Arc<str>)>(current_id));
     let confirm_id = ui.make_persistent_id("history_clear_confirmation");
     let mut confirmation = ui
         .ctx()
@@ -104,7 +113,11 @@ pub fn show(
                             }
                             for (index, entry) in entries.iter().enumerate() {
                                 ui.push_id(index, |ui| {
-                                    if let Some(next) = entry_card(ui, entry, index, now, now_local)
+                                    let selected = current.as_ref().is_some_and(|(at, text)| {
+                                        *at == entry.at && Arc::ptr_eq(text, &entry.text)
+                                    });
+                                    if let Some(next) =
+                                        entry_card(ui, entry, index, selected, now, now_local)
                                     {
                                         action = Some(next);
                                     }
@@ -116,6 +129,14 @@ pub fn show(
         });
 
     ui.ctx().data_mut(|data| {
+        if let Some(HistoryAction::Load(index)) = action {
+            data.insert_temp(
+                current_id,
+                (entries[index].at, Arc::clone(&entries[index].text)),
+            );
+        } else if action == Some(HistoryAction::Clear) || entries.is_empty() {
+            data.remove::<(Instant, Arc<str>)>(current_id);
+        }
         if let Some(at) = confirmation {
             data.insert_temp(confirm_id, at);
         } else {
@@ -138,26 +159,65 @@ fn entry_card(
     ui: &mut egui::Ui,
     entry: &HistoryEntry,
     index: usize,
+    selected: bool,
     now: Instant,
     now_local: LocalDateTime,
 ) -> Option<HistoryAction> {
     let mut action = None;
     let mut pointer_on_button = false;
+    let rect_id = ui.make_persistent_id("history_card_rect");
+    let controls_id = ui.make_persistent_id("history_card_controls");
+    let previous_rect = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<egui::Rect>(rect_id));
+    let controls = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<[egui::Id; 2]>(controls_id));
+    let hovered = previous_rect.is_some_and(|rect| ui.rect_contains_pointer(rect));
+    let controls_focused = ui
+        .memory(|memory| memory.focused())
+        .is_some_and(|focused| controls.is_some_and(|ids| ids.contains(&focused)));
     let card = egui::Frame::new()
-        .fill(theme::N25)
+        .fill(if selected {
+            theme::PRIMARY_50
+        } else if hovered {
+            theme::N100
+        } else {
+            theme::N25
+        })
         .corner_radius(theme::R_SM)
         .inner_margin(egui::Margin::same(theme::SPACE_2 as i8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let summary = summarize(&entry.text, SUMMARY_CHAR_LIMIT);
             let mut preview = egui::text::LayoutJob::simple(
-                summarize(&entry.text, SUMMARY_CHAR_LIMIT),
+                summary.clone(),
                 egui::TextStyle::Body.resolve(ui.style()),
                 theme::TEXT_PRIMARY,
                 ui.available_width(),
             );
             preview.wrap.max_rows = 2;
             preview.wrap.break_anywhere = true;
-            ui.add(egui::Label::new(preview));
+            // 只复用文字排版；自行提供按钮语义，避免普通标签的文本选择抢走焦点。
+            let (position, galley, preview) = egui::Label::new(preview)
+                .selectable(false)
+                .sense(egui::Sense::click())
+                .layout_in_ui(ui);
+            ui.painter().galley(position, galley, theme::TEXT_PRIMARY);
+            preview.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &summary)
+            });
+            if preview.has_focus() {
+                ui.painter().rect_stroke(
+                    preview.rect.expand(theme::FOCUS_RING_WIDTH / 2.0),
+                    theme::R_SM,
+                    egui::Stroke::new(theme::FOCUS_RING_WIDTH, theme::FOCUS_RING),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if preview.clicked() {
+                action = Some(HistoryAction::Load(index));
+            }
             ui.label(
                 RichText::new(format!(
                     "{} · {} 字 · {}",
@@ -168,21 +228,36 @@ fn entry_card(
                 .small()
                 .color(theme::TEXT_TERTIARY),
             );
-            ui.horizontal(|ui| {
-                let copy = small_button(ui, "复制", ButtonKind::Ghost);
-                let load = small_button(ui, "载入编辑", ButtonKind::Ghost);
-                pointer_on_button = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pos| copy.rect.contains(pos) || load.rect.contains(pos));
-                if copy.clicked() {
-                    action = Some(HistoryAction::Copy(index));
-                }
-                if load.clicked() {
-                    action = Some(HistoryAction::Load(index));
-                }
-            });
+            // Tab 在分配摘要时先移走焦点；这一帧仍保留按钮，让下一个具名按钮接住焦点。
+            if selected
+                || hovered
+                || preview.has_focus()
+                || preview.lost_focus()
+                || controls_focused
+            {
+                ui.horizontal(|ui| {
+                    let copy = small_button(ui, "复制", ButtonKind::Ghost);
+                    let load = small_button(ui, "载入编辑", ButtonKind::Ghost);
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(controls_id, [copy.id, load.id]));
+                    pointer_on_button = ui
+                        .ctx()
+                        .pointer_hover_pos()
+                        .is_some_and(|pos| copy.rect.contains(pos) || load.rect.contains(pos));
+                    if copy.clicked() {
+                        action = Some(HistoryAction::Copy(index));
+                    }
+                    if load.clicked() {
+                        action = Some(HistoryAction::Load(index));
+                    }
+                });
+            } else {
+                // 预留同样高度，悬停显示按钮时条目不跳动。
+                ui.allocate_space(egui::vec2(ui.available_width(), theme::BTN_SM));
+            }
         });
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(rect_id, card.response.rect));
     // 整卡仅观察鼠标释放，不叠加热区抢走内部按钮；键盘使用有名称的“载入编辑”。
     if action.is_none()
         && !pointer_on_button
@@ -272,6 +347,11 @@ mod tests {
         h.get_by_label("历史条目1");
         h.get_by_label("刚刚 · 5 字 · 0.72 s");
         h.get_by_label("刚刚 · 6 字 · 1.72 s");
+        h.get_by_label("历史条目0").click();
+        h.run();
+        h.get_by_label("历史条目1").hover();
+        h.run();
+        h.state_mut().actions.clear();
         h.get_all_by_label("复制").nth(1).unwrap().click();
         h.run();
         assert_eq!(h.state().actions, [HistoryAction::Copy(1)]);
@@ -349,6 +429,8 @@ mod tests {
                 },
                 state(1),
             );
+        h.get_by_label("历史条目0").hover();
+        h.run();
         for label in ["复制", "载入编辑", "历史条目0", "调整条数", "清空历史"] {
             h.get_by_label(label).click();
             h.run();
@@ -362,6 +444,8 @@ mod tests {
         h.state_mut().entries[0].text = Arc::from("中文识别测试".repeat(100));
         h.run();
         let label = summarize(&h.state().entries[0].text, SUMMARY_CHAR_LIMIT);
+        h.get_by_label(&label).hover();
+        h.run();
         let preview = h.get_by_label(&label);
         assert!(preview.rect().width() <= theme::DRAWER_WIDTH);
         assert!(preview.rect().height() <= theme::EDITOR_LINE_H * 2.0);
@@ -369,5 +453,124 @@ mod tests {
             let rect = h.get_by_label(label).rect();
             assert!(rect.left() >= 0.0 && rect.right() <= theme::DRAWER_WIDTH);
         }
+    }
+
+    #[test]
+    fn actions_are_hidden_by_default_and_shown_only_on_hover_or_current_entry() {
+        let mut h = harness(2);
+        assert!(h.query_by_label("复制").is_none());
+        assert!(h.query_by_label("载入编辑").is_none());
+        h.get_by_label("历史条目1").hover();
+        h.run();
+        assert_eq!(h.get_all_by_label("复制").count(), 1);
+        h.get_by_label("复制").click();
+        h.run();
+        assert_eq!(h.state().actions, [HistoryAction::Copy(1)]);
+        h.get_by_label("识别历史").hover();
+        h.run();
+        assert!(h.query_by_label("复制").is_none());
+        h.get_by_label("历史条目0").click();
+        h.run();
+        h.get_by_label("识别历史").hover();
+        h.run();
+        assert_eq!(h.get_all_by_label("复制").count(), 1);
+        assert_eq!(
+            h.state().actions,
+            [HistoryAction::Copy(1), HistoryAction::Load(0)]
+        );
+        assert_eq!(
+            h.get_by_label("历史条目0").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_eq!(
+            h.get_by_label("历史条目1").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
+    }
+
+    #[test]
+    fn keyboard_reveals_actions_and_keeps_them_reachable_while_focus_moves() {
+        let mut h = harness(1);
+        for _ in 0..3 {
+            h.key_press(egui::Key::Tab);
+            h.run();
+        }
+        assert!(h.get_by_label("历史条目0").is_focused());
+        assert_eq!(
+            h.get_by_label("历史条目0").accesskit_node().role(),
+            egui::accesskit::Role::Button
+        );
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Rect(rect) if rect.stroke.color == theme::FOCUS_RING)));
+        h.get_by_label("复制");
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("复制").is_focused());
+        h.key_press(egui::Key::Space);
+        h.run();
+        assert_eq!(h.state().actions, [HistoryAction::Copy(0)]);
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("载入编辑").is_focused());
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("复制").is_focused());
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("历史条目0").is_focused());
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("载入编辑").is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(
+            h.state().actions,
+            [HistoryAction::Copy(0), HistoryAction::Load(0)]
+        );
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+        h.run();
+        assert!(h.get_by_label("历史条目0").is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(
+            h.state().actions,
+            [
+                HistoryAction::Copy(0),
+                HistoryAction::Load(0),
+                HistoryAction::Load(0)
+            ]
+        );
+    }
+
+    #[test]
+    fn current_entry_follows_shared_snapshot_when_new_entries_shift_indices() {
+        let mut h = harness(1);
+        h.get_by_label("历史条目0").click();
+        h.run();
+        h.get_by_label("识别历史").hover();
+        h.run();
+        let mut next = h.state().entries[0].clone();
+        next.text = Arc::from("新识别条目");
+        h.state_mut().entries.insert(0, next);
+        h.run();
+        assert_eq!(
+            h.get_by_label("历史条目0").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_eq!(
+            h.get_by_label("新识别条目").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
+        assert_eq!(h.get_all_by_label("复制").count(), 1);
+        assert!(h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Rect(rect) if rect.fill == theme::PRIMARY_50)));
+        h.get_by_label("复制").click();
+        h.run();
+        assert_eq!(
+            h.state().actions,
+            [HistoryAction::Load(0), HistoryAction::Copy(1)]
+        );
     }
 }
