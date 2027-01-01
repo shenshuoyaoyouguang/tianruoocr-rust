@@ -108,7 +108,7 @@ pub struct FeedbackModel { pub pill: PillModel, pub alerts: Vec<AlertModel>, pub
 ```
 
 - 必须提供纯函数把「引擎阶段 + 识别中/读图中 + 最近错误/空结果 + 警告列表」映射为 `FeedbackModel`（函数名自定，rustdoc 写明），以及 `EnginePhase`/`Layer` 的合法转换函数与 `OutcomeKind::from_completion` 类判定。**所有状态转换都有单测**；文案常量集中定义（便于 T04B 渲染与测试断言）。
-- `EnginePhase::worker_stopped(detail: impl Display) -> bool` 为当前就绪工作线程停止的专用事件：只接受 `Ready` 并转为 `Failed(WorkerStopped { detail })`，其它阶段返回 false 且不修改。通用加载转换矩阵继续拒绝 `Ready → Failed`，调用方不得用虚构 `Reloading` 中转或忽略返回值。停止 Alert 标题为「识别线程已停止」，保留详情和已有文本说明，提供重试加载，不伪装成模型缺失或初始化失败。
+- `EnginePhase::worker_stopped(detail: impl Display) -> bool` 为当前就绪工作线程停止的专用事件：只接受 `Ready` 并转为 `Failed(WorkerStopped { detail })`，其它阶段返回 false 且不修改。通用加载转换矩阵继续拒绝 `Ready → Failed`，调用方不得用虚构 `Reloading` 中转或忽略返回值。停止 Alert 标题为「识别线程已停止」，保留详情和已有文本说明，提供重试加载，胶囊为 Error /「识别不可用」，不伪装成模型缺失或初始化失败。
 
 ### 2.5 取消与进度契约（T05）
 
