@@ -1,6 +1,5 @@
-//! 设置文件的逐项回退、损坏备份与保存校验；界面呈现由 T07B 接管。
+//! 设置文件的逐项回退、损坏备份与保存校验；设置界面见 panels/settings_modal.rs。
 
-use eframe::egui;
 use std::{
     env, fs,
     io::{self, Write},
@@ -179,6 +178,7 @@ fn damaged_report(path: &Path, reason: &str) -> SettingsLoad {
 
 impl Settings {
     /// 兼容旧启动入口；需要展示逐项回退警告时请使用 `load_report()`。
+    #[allow(dead_code, reason = "保留旧设置读取入口供兼容调用")]
     pub fn load() -> io::Result<Self> {
         let path = settings_path()?;
         Self::read(&path)
@@ -195,6 +195,7 @@ impl Settings {
         Self::read_report(&settings_path()?)
     }
 
+    #[allow(dead_code, reason = "保留兼容读取入口并供独立设置测试使用")]
     fn read(path: &Path) -> io::Result<Self> {
         Self::read_report(path).map(|report| report.settings)
     }
@@ -417,44 +418,6 @@ impl Settings {
             None => env::current_exe()?.with_file_name("models"),
         };
         Ok((size, root))
-    }
-
-    pub fn ui(&mut self, ui: &mut egui::Ui, status: &mut Option<String>) {
-        let before = status.as_ref().map(|_| self.clone());
-        ui.horizontal(|ui| {
-            ui.label("模型档位");
-            for size in ModelSize::ALL {
-                ui.selectable_value(&mut self.model, size, size.as_str());
-            }
-        });
-        ui.add(
-            egui::Slider::new(&mut self.cpu_threads, 0..=MAX_CPU_THREADS)
-                .text("CPU 线程数（0 为自动）"),
-        );
-        let directory = ui.label("模型目录（留空时使用程序旁的 models 文件夹）");
-        ui.text_edit_singleline(&mut self.directory)
-            .labelled_by(directory.id);
-        ui.label(
-            "模型和线程设置重启生效。环境变量 TIANRUO_OCR_MODEL 和 TIANRUO_PADDLE_MODELS 优先。",
-        );
-        ui.checkbox(&mut self.auto_copy, "识别成功后自动复制");
-        ui.add_enabled_ui(self.auto_copy, |ui| {
-            ui.checkbox(&mut self.append_newline, "自动复制时在末尾添加换行");
-        });
-        ui.checkbox(&mut self.merge_lines, "识别后自动合并断行");
-        ui.add(egui::Slider::new(&mut self.history_limit, HISTORY_LIMIT).text("历史条数"));
-        if before.as_ref().is_some_and(|previous| previous != self) {
-            *status = None;
-        }
-        if ui.button("保存设置").clicked() {
-            *status = Some(match settings_path().and_then(|path| self.save(&path)) {
-                Ok(()) => "已保存设置".into(),
-                Err(error) => format!("保存设置失败：{error}"),
-            });
-        }
-        if let Some(status) = status {
-            ui.label(status.as_str());
-        }
     }
 }
 
