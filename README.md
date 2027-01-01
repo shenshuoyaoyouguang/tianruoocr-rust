@@ -29,6 +29,8 @@ The desktop app accepts PNG/JPEG files by drag-and-drop, provides Windows screen
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small cargo run --release -p tianruo-desktop
 ```
 
+主窗口常驻“截图识别”“选择图片…”和“复制全部”；“合并复制”“合并断行”“查找替换”位于“文字工具”，历史和设置靠右。720/600 宽度使用一排，420 宽度分两排，截图快捷键通过悬停提示显示。
+
 Windows 的正常发行构建（`--release`）使用 GUI 子系统，直接打开 `tianruo-desktop.exe` 时不再额外弹出终端窗口。调试构建（不加 `--release`）和测试程序保留终端输出，便于排查问题。
 
 On Windows, the desktop, benchmark and tests require the x64 CPU ONNX Runtime (1.31 or newer). Set `ORT_DYLIB_PATH` to the full path of `onnxruntime.dll`, or place the DLL beside the executable. If it is missing or incompatible, replace it at that path and click **重试加载模型**. Both Windows workflows use [the same verified 1.31.0 download](tools/ci/setup-onnxruntime.ps1).
@@ -59,7 +61,7 @@ When `TIANRUO_TEXTLINE_ORIENTATION_MODEL` is set, the test also checks 180° tex
 ## Testing and CI
 
 - **默认测试**（`cargo test --workspace --locked`）：分为纯逻辑单元测试、`egui_kittest` 组件测试、驱动真实 `eframe::App` 的桌面组合测试；不需要显示器。`apps/desktop/src/test_support.rs` 集中维护桩引擎、临时文件、拖入、复制收集与异步等待，`main.rs` 保留原用例，`ui_tests.rs` 补跨面板组合。
-- **本轮实际计数**（2027-01-01，Windows）：G4 → T09 默认工作区测试为 276 → 284 通过，桌面为 179 → 187 通过；原有 4 条 ignored 不变（桌面 2 条、Paddle 单元 1 条、official 1 条）。T09 新增 8 条，分别覆盖完整识别指标/历史/复制闭环、抽屉与查找、脏设置与次级层、清空后再次识别、校验后保存、图标名称、契约文案和导入后的下一请求；其中 3 条另做临时破坏后的红绿验证。此计数是上述平台和默认目标的实跑结果，包含条件编译，不能拿源码声明数直接比较。
+- **本轮实际计数**（2027-01-01，Windows）：G4 → T09 → 布局反馈默认工作区测试为 276 → 284 → 288 通过，桌面为 179 → 187 → 191 通过；原有 4 条 ignored 不变（桌面 2 条、Paddle 单元 1 条、official 1 条）。T09 新增 8 条，分别覆盖完整识别指标/历史/复制闭环、抽屉与查找、脏设置与次级层、清空后再次识别、校验后保存、图标名称、契约文案和导入后的下一请求；其中 3 条另做临时破坏后的红绿验证。布局反馈另补 4 条常用操作、工具菜单、键盘与空状态回归，并对 600 宽度入口做反向验证。此计数是上述平台和默认目标的实跑结果，包含条件编译，不能拿源码声明数直接比较。
 - **单独运行 UI 回归**：运行 `cargo test -p tianruo-desktop --locked`；只跑新增组合用 `cargo test -p tianruo-desktop --locked ui_tests::`；精确复跑例如 `cargo test -p tianruo-desktop --locked ui_tests::drop_success_keeps_old_text_then_records_unicode_metrics_and_expiring_toast -- --exact --nocapture`。
 - **快照评估**：本轮不启用 `snapshot` feature，继续断言可见文字、无障碍名称、状态和几何。当前任务禁止变动依赖/锁文件，已有语义断言可验证这些行为，无需增加图形渲染的运行条件；`Cargo.lock` 已有 `wgpu` 条目，不将是否首次引入它作为理由。
 - **Opt-in desktop model tests** (`cargo test -p tianruo-desktop --locked -- --ignored`): ignore saved settings. Set `TIANRUO_PADDLE_MODELS` to the model root, `TIANRUO_OCR_MODEL` to `small`, and `TIANRUO_OCR_FIXTURE` to the absolute path of `apps/desktop/tests/fixtures/ocr_sample.png`.
