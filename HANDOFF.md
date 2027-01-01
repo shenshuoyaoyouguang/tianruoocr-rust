@@ -1,6 +1,6 @@
 # 下一位 AI 的项目交接说明
 
-最后更新日期：2026-12-31
+最后更新日期：2027-01-01
 
 ## 先读什么
 
@@ -17,7 +17,9 @@
 
 - Rust 重写已加入本地 OCR 编辑流程、拖入 PNG/JPEG、Windows 虚拟桌面截图框选、剪贴板、Ctrl+Shift+F4、托盘显示/隐藏/退出和关闭到托盘。
 - 模型权重没有放进仓库。此前使用官方 PaddleOCR 下载到用户目录 `~/.paddlex/official_models` 的模型做测试。
-- 用户已在 Windows 实机验收，除截图区域选择交互外其余项目通过。选区现已改为桌面物理像素上的鼠标拖框并直接返回框内图像，本轮修改仍需 Windows 实机复测，尤其是混合 DPI 多屏。
+- 此前版本已由用户在 Windows 实机验收，除截图区域选择交互外其余项目通过；该结论不自动覆盖本轮界面改造。选区现已改为桌面物理像素拖框并返回框内图像，仍需复测混合 DPI 多屏。
+- 本轮已接入浅色主题、720/600/420 三档主窗口、查找/空状态、设置与旧版导入模态、历史抽屉、识别取消、指标与统一复制提示；次级层互斥，过期与取消结果不覆盖文本或写入历史。T09 抽取公共测试支撑并新增 8 条组合回归，默认工作区实际 284 通过、4 ignored，桌面 187 通过、2 ignored。
+- G4 提交 `67fcca85` 的 Windows 实机仅验过浅色首帧、small/2 线程就绪、单主窗且无额外可见终端；使用独立测试配置并禁用测试热键，没有执行 OCR 或六项桌面冒烟。最终交付产物仍需按下文清单复验。
 
 ## 为什么这样设计
 
@@ -84,9 +86,9 @@ TIANRUO_OCR_MODEL=small \
 cargo run --release -p tianruo-desktop
 ```
 
-Windows 桌面入口仅在非调试、非测试构建时启用 GUI 子系统：正常 `--release` 生成的 exe 直接打开时不额外弹出终端；不加 `--release` 的调试构建和测试程序保留终端输出。发行文件应核对 PE 子系统值为 `2`（Windows GUI），测试程序应为 `3`（Windows Console）；实际打开程序后的窗口表现仍需实机验收。
+Windows 桌面入口仅在非调试、非测试构建时启用 GUI 子系统：正常 `--release` 生成的 exe 直接打开时不额外弹出终端；不加 `--release` 的调试构建和测试程序保留终端输出。发行文件应核对 PE 子系统值为 `2`（Windows GUI），测试程序应为 `3`（Windows Console）；G4 提交 `67fcca85` 已实机观察到浅色首帧、small/2 线程就绪和无额外可见终端；该证据只覆盖当次程序，最终产物仍需快速复验。
 
-`TIANRUO_OCR_MODEL` 支持 `tiny`、`small`、`medium`，默认 `small`。环境变量优先于已保存的模型设置。未指定模型目录时程序寻找 exe 旁的 `models/`。旧版检测参数可预览并应用到当前会话。
+`TIANRUO_OCR_MODEL` 支持 `tiny`、`small`、`medium`，默认 `small`。环境变量优先于已保存的模型设置。模型目录按 `TIANRUO_PADDLE_MODELS` 指定目录 → 非空已保存目录 → exe 旁的 `models/` 依次选择。旧版检测参数可预览并应用到当前会话。
 
 外部 PaddleOCR evaluator 环境安装。
 
@@ -118,14 +120,16 @@ cargo build --workspace --release --locked
 cargo check --all-targets --workspace --target x86_64-pc-windows-msvc --locked
 ```
 
+测试分为纯逻辑、组件 kittest、真实 App kittest、ignored 真模型四层。共享支撑位于 `apps/desktop/src/test_support.rs`，原有 App 测试仍在 `main.rs`，新增跨面板回归在 `ui_tests.rs`。本轮 G4 → T09 实跑默认工作区 276 → 284 通过、4 ignored 不变；桌面 179 → 187 通过、2 ignored 不变。单跑桌面用 `cargo test -p tianruo-desktop --locked`，单跑新增组合用 `cargo test -p tianruo-desktop --locked ui_tests::`；精确用例在末尾加 `-- --exact --nocapture` 并传入完整测试名。Toast 过期用可指定时刻的查询验证，不实际等待 1.8 秒；不启用快照或改动依赖。
+
 模型集成测试默认 `ignored`，因此普通绿色测试不会证明 OCR 真能推理。需要模型时显式运行。
 
 ```bash
-TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" \
+TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small \
 TIANRUO_OCR_FIXTURE="$PWD/apps/desktop/tests/fixtures/ocr_sample.png" \
 cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
 
-TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" \
+TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small \
 TIANRUO_OCR_FIXTURE="$PWD"/apps/desktop/tests/fixtures/ocr_sample.png \
 cargo test -p tianruo-desktop recognize_dropped_fixture --locked -- --ignored
 ```
@@ -142,6 +146,8 @@ cargo run --release -p tianruo-paddle-ocr --features benchmark \
 ```
 
 ## 待补验证
+
+本轮界面改造仍需 Windows 10/11 实机逐项验证：原生图片/模型目录/旧配置选择框的选择与取消及中文位置；模态所属窗口、焦点与 IME 组合输入；三档主窗和模态/抽屉的字体、缩放观感；托盘图标/菜单与状态切换、关闭到托盘后恢复、默认热键与完整 OCR 流程。以下新增项目均未在实机验证，G4 的启动观察不替代这些交互。
 
 ### 旧版与新版对比（#48）
 
@@ -161,7 +167,7 @@ T10 结论（2027-01-01）：**受限于 `api-32`，本轮不升级 1.32**。[cr
 
 ### Windows 混合 DPI 框选（#24）
 
-2027-01-01，本轮已在 Windows 完成无头测试和编译检查，尚未操作 GUI，下面均为待实机验证项。Windows 10 和 11 目标机分别记录构建版本、显示器分辨率、缩放、排列、实际结果和失败截图；框内外放置不同文字以定位裁剪边界。自动测试和源码资源审查不能替代本表。
+2027-01-01，本轮已在 Windows 完成无头测试和编译检查；G4 仅实机观察浅色首帧、small 就绪与无额外可见终端，没有验收以下框选和系统交互，下面均为待实机验证项。Windows 10 和 11 目标机分别记录构建版本、显示器分辨率、缩放、排列、实际结果和失败截图；框内外放置不同文字以定位裁剪边界。自动测试和源码资源审查不能替代本表。
 
 | 显示配置/场景 | 操作 | 通过条件 | 本轮结果 |
 |---|---|---|---|
@@ -173,12 +179,16 @@ T10 结论（2027-01-01）：**受限于 `api-32`，本轮不升级 1.32**。[cr
 | 取消与窗口恢复 | 分别Esc、右键、任一边不足4物理像素后松开；另测框选中从托盘隐藏 | 普通取消恢复主窗口；托盘隐藏后保持隐藏；均无残留选框或新OCR，显示后可再次截图 | 未在实机验证 |
 | 托盘100%/150%/200% | 查看图标与菜单，显示/隐藏，菜单截图和双击截图，最后退出 | 图标清楚，标题禁用，显隐项互斥，截图项始终可点击，双击框选与退出正常 | 未在实机验证 |
 | 热键不可用 | 用已有热键禁用设置启动并打开托盘菜单 | 菜单显示“截图识别（快捷键不可用）”且可点击 | 未在实机验证 |
-| 托盘状态 | 生命周期接线完成后，经历就绪、识别中、模型未加载并悬停图标 | 菜单标题和tooltip带当前状态词，无旧状态残留 | 未在实机验证 |
+| 托盘状态 | 经历就绪、识别中、模型未加载并悬停图标 | 菜单标题和tooltip带当前状态词，无旧状态残留 | 未在实机验证 |
 | Explorer重建 | 在授权的测试桌面重启Explorer，再观察托盘 | 图标、tooltip与菜单恢复；恢复由tray-icon内置处理 | 未在实机验证；本轮未执行系统操作 |
 | GDI资源 | 多次进入/取消、连续拖动，观察任务管理器GDI对象数 | 同次框选内稳定；退出浮层后资源回到基线附近 | 未在实机验证；源码创建/释放关系已审查 |
+| 原生选择框 | 分别打开图片、模型目录、旧配置选择框，选择及取消并使用中文位置 | 归属主窗口，取消不修改文本或配置，选择后对应动作正确 | 未在实机验证 |
+| IME 与模态焦点 | 在编辑器及设置/导入中用中文输入法组合输入，Tab/Shift-Tab/Esc | 组合文字完整，焦点不落背景，关闭与取消规则正确 | 未在实机验证 |
+| 三档窗口与次级层 | 720/600/420 宽度打开设置、导入、历史并调整字体/缩放 | 无裁切，页脚可操作，抽屉与编辑器观感正确 | 未在实机验证 |
+| 关闭到托盘与恢复 | 点击主窗口关闭，再从托盘显示并继续识别 | 不意外退出，文本保留，恢复后仍可识别 | 未在实机验证 |
 | 原有桌面冒烟 | 使用原参数运行tools/smoke/desktop-smoke.ps1并保留结果 | 原有热键、Esc、框选OCR、关闭到托盘断言通过 | 未运行，既有断言未修改 |
 
-托盘五种16/20/24/32/48像素PNG是本次程序绘制的原创扫描框图标，内嵌于程序，按当前缩放选择最近尺寸。菜单包含“天若 OCR · 当前状态”禁用标题、截图项、显隐互斥项和退出；`capture_label()`保留原半角括号快捷键格式。`Shell::set_status`负责刷新标题和tooltip，桌面生命周期调用由后续反馈接线任务完成；当前入口存在不等于实际状态切换已验收。
+托盘五种16/20/24/32/48像素PNG是本次程序绘制的原创扫描框图标，内嵌于程序，按当前缩放选择最近尺寸。菜单包含“天若 OCR · 当前状态”禁用标题、截图项、显隐互斥项和退出；`capture_label()`保留原半角括号快捷键格式。`Shell::set_status`负责刷新标题和tooltip，桌面生命周期已通过统一反馈模型调用该入口；自动测试与接线存在不等于真实托盘状态切换已验收。
 
 提示背景的缓存只读取一次框选持有的原始截图，最多保留8个局部模糊区域，DPI对应的模糊半径变化时失效；当前选区遮罩每帧重新合成。画笔、画刷、字体按浮层生命周期创建并释放，不在鼠标移动时新建GDI对象。OCR始终裁剪原始截图，提示和压暗不写回输入图像。以上为实现与自动证据边界，实时拖动观感及实际句柄数仍按表验证。
 

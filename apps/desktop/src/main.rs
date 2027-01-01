@@ -1207,8 +1207,15 @@ impl eframe::App for Desktop {
 }
 
 #[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+mod ui_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
     use std::sync::{
@@ -1216,176 +1223,7 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
     use std::time::{Duration, Instant};
-    use tianruo_core::{OcrBackend, OcrError, OcrResult, Point, TextBlock};
-
-    impl Desktop {
-        /// 仅供迁移旧断言读取当前问题；生产界面仍消费有类别的快照。
-        fn issue(&self) -> Option<String> {
-            if let EnginePhase::Failed(failure) = &self.phase
-                && !matches!(failure, EngineFailure::LoadFailed { detail } if detail.is_empty())
-            {
-                return Some(match failure {
-                    EngineFailure::Runtime { detail }
-                    | EngineFailure::LoadFailed { detail }
-                    | EngineFailure::WorkerStopped { detail } => detail.clone(),
-                    EngineFailure::ModelMissing { .. } => failure.alert().body,
-                });
-            }
-            self.last_completion
-                .as_ref()
-                .and_then(|view| match view.kind {
-                    OutcomeKind::Empty => Some(state::EMPTY_TITLE.into()),
-                    OutcomeKind::Failure if view.source == state::CompletionSource::ImageRead => {
-                        view.detail
-                            .as_ref()
-                            .map(|detail| format!("无法读取图片：{detail}"))
-                    }
-                    OutcomeKind::Failure => view.detail.clone(),
-                    _ => None,
-                })
-        }
-    }
-
-    fn capture_button_label() -> &'static str {
-        if cfg!(windows) {
-            "截图识别"
-        } else {
-            "截图识别（仅 Windows）"
-        }
-    }
-
-    // The harness ships only egui's default fonts, so draw tofu for the Chinese UI labels
-    // instead of panicking. Accessibility labels still carry the real strings.
-    fn harness_for(app: Desktop) -> Harness<'static, Desktop> {
-        Harness::builder()
-            .with_theme(egui::Theme::Light)
-            .allow_missing_glyphs()
-            .build_eframe(move |cc| {
-                theme::apply(&cc.egui_ctx);
-                app
-            })
-    }
-
-    struct StubBackend<F> {
-        respond: F,
-    }
-
-    impl<F> OcrBackend for StubBackend<F>
-    where
-        F: FnMut(&OcrRequest) -> Result<OcrResult, OcrError> + Send,
-    {
-        fn recognize(&mut self, request: &OcrRequest) -> Result<OcrResult, OcrError> {
-            (self.respond)(request)
-        }
-    }
-
-    fn stub_engine(
-        respond: impl FnMut(&OcrRequest) -> Result<OcrResult, OcrError> + Send + 'static,
-    ) -> Engine {
-        Engine {
-            size: ModelSize::Small,
-            threads: 0,
-            options: OcrOptions::default(),
-            worker: OcrWorker::spawn(StubBackend { respond }).unwrap(),
-        }
-    }
-
-    fn text_result(text: &'static str) -> impl FnMut(&OcrRequest) -> Result<OcrResult, OcrError> {
-        move |request| Ok(result_with_text(request, text))
-    }
-
-    fn result_with_text(request: &OcrRequest, text: &str) -> OcrResult {
-        OcrResult {
-            generation: request.generation,
-            metrics: tianruo_core::OcrMetrics::default(),
-            blocks: vec![TextBlock {
-                text: text.into(),
-                points: [Point::default(); 4],
-                confidence: 1.0,
-            }],
-        }
-    }
-
-    #[derive(Debug)]
-    struct DroppedPath(PathBuf);
-
-    impl egui::DroppedFile for DroppedPath {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            std::fs::read(&self.0).map_err(|error| error.to_string())
-        }
-    }
-
-    fn test_file(name: &str, bytes: &[u8]) -> PathBuf {
-        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("tianruo-desktop-ui-{}-{id}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
-    }
-
-    fn test_png() -> PathBuf {
-        let image = image::RgbImage::from_pixel(8, 4, image::Rgb([250, 250, 250]));
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        test_file("drop.png", &bytes.into_inner())
-    }
-
-    fn drop_file(harness: &mut Harness<'_, Desktop>, path: &Path) {
-        harness
-            .input_mut()
-            .dropped_files
-            .push(Arc::new(DroppedPath(path.to_path_buf())));
-    }
-
-    fn pump_until(
-        harness: &mut Harness<'_, Desktop>,
-        timeout: Duration,
-        mut ready: impl FnMut(&Desktop) -> bool,
-    ) {
-        let start = Instant::now();
-        loop {
-            harness.step();
-            if ready(harness.state()) {
-                return;
-            }
-            assert!(
-                start.elapsed() < timeout,
-                "timed out waiting for desktop state"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    fn copied_text(harness: &Harness<'_, Desktop>) -> Vec<String> {
-        harness
-            .output()
-            .platform_output
-            .commands
-            .iter()
-            .filter_map(|command| match command {
-                egui::OutputCommand::CopyText(text) => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn click_and_collect_copy(harness: &mut Harness<'_, Desktop>, label: &str) -> Vec<String> {
-        let button = harness.get_by_label(label);
-        assert!(!button.accesskit_node().is_disabled());
-        button.click();
-        let mut copied = Vec::new();
-        for _ in 0..6 {
-            harness.step();
-            copied.extend(copied_text(harness));
-        }
-        copied
-    }
+    use tianruo_core::{OcrError, OcrResult};
 
     #[test]
     fn layout_breakpoints_show_expected_actions() {
@@ -2047,43 +1885,6 @@ mod tests {
         assert_eq!(app.pending, None);
     }
 
-    fn failure(generation: u64) -> OcrCompletion {
-        OcrCompletion {
-            generation: Generation(generation),
-            result: Err(OcrError::Backend("识别失败".into())),
-        }
-    }
-
-    fn result(generation: u64, text: &str) -> OcrCompletion {
-        OcrCompletion {
-            generation: Generation(generation),
-            result: Ok(OcrResult {
-                generation: Generation(generation),
-                metrics: tianruo_core::OcrMetrics::default(),
-                blocks: vec![tianruo_core::TextBlock {
-                    text: text.into(),
-                    points: Default::default(),
-                    confidence: 1.0,
-                }],
-            }),
-        }
-    }
-
-    fn history_entries(texts: &[&str]) -> VecDeque<HistoryEntry> {
-        let mut app = Desktop::default();
-        for text in texts {
-            app.record_history(Arc::from(*text), OcrMetrics::default());
-        }
-        app.history
-    }
-
-    fn history_texts(app: &Desktop) -> Vec<&str> {
-        app.history
-            .iter()
-            .map(|entry| entry.text.as_ref())
-            .collect()
-    }
-
     #[test]
     fn history_success_preserves_metrics_time_and_copy_does_not_load() {
         let mut app = Desktop::default();
@@ -2375,23 +2176,6 @@ mod tests {
         let mut harness = harness_for(app);
         harness.run();
         assert_eq!(history_texts(harness.state()), ["三", "四"]);
-    }
-
-    struct ModalFile(PathBuf);
-    impl ModalFile {
-        fn new(kind: &str) -> Self {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            Self(env::temp_dir().join(format!(
-                "tianruo-modal-{kind}-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            )))
-        }
-    }
-    impl Drop for ModalFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
     }
 
     #[test]
@@ -3084,15 +2868,6 @@ mod tests {
         }
     }
 
-    fn fake_engine() -> Engine {
-        stub_engine(|request| {
-            Ok(result_with_text(
-                request,
-                &request.image.bytes()[0].to_string(),
-            ))
-        })
-    }
-
     #[test]
     fn cancel_button_keeps_text_and_history_ignores_late_result_and_accepts_new_drop() {
         let (started, wait_started) = mpsc::channel();
@@ -3528,41 +3303,6 @@ mod tests {
         }
     }
 
-    fn wait_until(mut ready: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while !ready() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "background job timed out"
-            );
-            thread::yield_now();
-        }
-    }
-
-    fn await_engine(app: &mut Desktop) {
-        let ctx = egui::Context::default();
-        wait_until(|| {
-            app.poll_engine(&ctx);
-            !matches!(app.phase, EnginePhase::Loading | EnginePhase::Reloading)
-        });
-    }
-
-    fn await_decode(app: &mut Desktop) {
-        let ctx = egui::Context::default();
-        wait_until(|| {
-            app.poll_image(&ctx);
-            app.decoding.is_none()
-        });
-    }
-
-    fn await_ocr(app: &mut Desktop) {
-        let Some(engine) = &app.engine else {
-            panic!("{:?}", app.issue())
-        };
-        let result = engine.worker.recv_timeout(Duration::from_secs(30)).unwrap();
-        app.receive(result);
-    }
-
     #[test]
     fn blocked_load_allows_edit_and_repaint_then_retries_with_new_settings() {
         let (release, blocked) = mpsc::channel();
@@ -3753,14 +3493,6 @@ mod tests {
             assert_eq!(app.issue(), None);
             assert_eq!(app.text, "已编辑");
         }
-    }
-
-    fn fixture_app() -> Desktop {
-        let mut app = Desktop::default();
-        app.reload_engine(Engine::load);
-        await_engine(&mut app);
-        assert!(matches!(app.phase, EnginePhase::Ready), "{:?}", app.issue());
-        app
     }
 
     #[test]
