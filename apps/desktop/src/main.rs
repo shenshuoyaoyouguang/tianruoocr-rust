@@ -129,6 +129,7 @@ struct Desktop {
     reset_editor: bool,
     history: VecDeque<String>,
     show_history: bool,
+    hovering_files: bool,
     search: editor::Search,
     settings: settings::Settings,
     show_settings: bool,
@@ -274,6 +275,103 @@ impl Desktop {
             return;
         }
         self.decode_image(path);
+    }
+
+    /// 图片入口复用拖入文件的读取和请求代次处理。
+    fn pick_image(&mut self) {
+        self.on_pick_image(tianruo_windows_platform::pick_image_file(None));
+    }
+
+    /// 取消选择不修改已有内容；选择失败使用现有错误反馈。
+    fn on_pick_image(&mut self, result: Result<Option<PathBuf>, tianruo_core::OcrError>) {
+        match result {
+            Ok(Some(path)) => self.drop_image(&path),
+            Ok(None) => {}
+            Err(error) => self.error = Some(format!("无法选择图片：{error}")),
+        }
+    }
+
+    /// 截图提示沿用托盘热键信息，按钮的可查询名称保持固定。
+    fn capture_tooltip(&self) -> String {
+        #[cfg(windows)]
+        {
+            self.shell.capture_label()
+        }
+        #[cfg(not(windows))]
+        {
+            "截图识别（仅 Windows）".into()
+        }
+    }
+
+    /// 过渡阶段只在此处把旧引擎状态转换为稳定的头部视图数据。
+    fn header_model(&self) -> state::PillModel {
+        // INTEGRATION(T04B): 换成统一 FeedbackModel.pill，头部组件无需修改。
+        let (status, label, detail) = match &self.engine {
+            EngineState::Ready(engine) => {
+                let (status, label) = if self.decoding.is_some() {
+                    (state::PillStatus::Busy, "正在读取图片…")
+                } else if self.pending.is_some() {
+                    (state::PillStatus::Busy, "正在识别…")
+                } else {
+                    (state::PillStatus::Ready, "就绪")
+                };
+                (status, label, format!("PP-OCRv6 {:?}", engine.size))
+            }
+            EngineState::Loading(_) => (
+                state::PillStatus::Loading,
+                "正在加载模型…",
+                "PP-OCRv6".into(),
+            ),
+            EngineState::Failed => (state::PillStatus::Error, "模型未加载", "PP-OCRv6".into()),
+        };
+        state::PillModel {
+            status,
+            label: label.into(),
+            detail: Some(detail),
+        }
+    }
+
+    /// 为过渡反馈区提供只读视图，便于 T04B 整体替换。
+    fn placeholder_model(&self) -> panels::header::Placeholder<'_> {
+        panels::header::Placeholder {
+            queued_path: self.queued_drop.as_deref(),
+            show_retry: matches!(self.engine, EngineState::Failed),
+            capture_available: self.capture_available,
+            #[cfg(windows)]
+            warnings: &self.shell.warnings,
+            #[cfg(not(windows))]
+            warnings: &[],
+            error: self.error.as_deref(),
+        }
+    }
+
+    /// 所有主窗口动作集中接线，后续反馈、历史和模态只替换对应分支。
+    fn handle_ui_action(
+        &mut self,
+        action: Option<panels::action_bar::Action>,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+    ) {
+        use panels::action_bar::Action;
+        match action {
+            Some(Action::Capture) => self.start_capture(ctx, frame),
+            Some(Action::PickImage) => self.pick_image(),
+            // INTEGRATION(T04B): 两个复制入口统一改接 copy_with_toast。
+            Some(Action::CopyAll) => ctx.copy_text(self.text.clone()),
+            Some(Action::CopyMerged) => ctx.copy_text(tianruo_core::merge_lines(&self.text)),
+            Some(Action::Merge) => self.merge_text(),
+            Some(Action::Find) => self.search.open = !self.search.open,
+            // INTEGRATION(T06B): 保留历史动作，改接抽屉视图状态。
+            Some(Action::History) => self.show_history = !self.show_history,
+            // INTEGRATION(T07B): 合入模态后分别改接 open_settings / open_import。
+            Some(Action::Settings) => self.show_settings = !self.show_settings,
+            Some(Action::Import) => self.show_legacy_import = !self.show_legacy_import,
+            Some(Action::RetryLoad) => {
+                self.load_engine(Engine::load);
+                ctx.request_repaint();
+            }
+            None => {}
+        }
     }
 
     fn decode_image(&mut self, path: &Path) {
@@ -474,6 +572,7 @@ impl eframe::App for Desktop {
         if !matches!(self.capture, capture::Capture::Idle) {
             return;
         }
+        self.hovering_files = ctx.input(|input| !input.raw.hovered_files.is_empty());
         let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if let Some(file) = files.last() {
             self.drop_image(file.path());
@@ -515,82 +614,32 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            if !matches!(self.capture, capture::Capture::Idle) {
-                return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                #[cfg(windows)]
-                let label = self.shell.capture_label();
-                #[cfg(not(windows))]
-                let label = "截图识别（仅 Windows）";
-                if ui
-                    .add_enabled(self.can_capture(), egui::Button::new(label))
-                    .clicked()
-                {
-                    self.start_capture(ui.ctx(), frame);
+        if matches!(self.capture, capture::Capture::Idle) {
+            panels::editor_card::hover_overlay(ui, self.hovering_files);
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::CANVAS))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if !matches!(self.capture, capture::Capture::Idle) {
+                    return;
                 }
-                if ui
-                    .add_enabled(!self.text.is_empty(), egui::Button::new("复制全部"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(self.text.clone());
-                }
-                if ui
-                    .add_enabled(!self.text.is_empty(), egui::Button::new("合并复制"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(tianruo_core::merge_lines(&self.text));
-                }
-                if ui
-                    .add_enabled(!self.text.is_empty(), egui::Button::new("合并断行"))
-                    .clicked()
-                {
-                    self.merge_text();
-                }
-                ui.toggle_value(&mut self.search.open, "查找替换");
-                ui.toggle_value(&mut self.show_history, "历史");
-                ui.toggle_value(&mut self.show_settings, "设置");
-                ui.toggle_value(&mut self.show_legacy_import, "导入旧版参数");
-            });
-            if let EngineState::Ready(engine) = &self.engine {
-                let status = if self.decoding.is_some() {
-                    "正在读取图片…"
-                } else if self.pending.is_some() {
-                    "正在识别…"
-                } else {
-                    "拖入 PNG 或 JPEG 图片识别"
-                };
-                ui.label(format!("PP-OCRv6 {:?} · {status}", engine.size));
-            } else if matches!(self.engine, EngineState::Loading(_)) {
-                ui.label("PP-OCRv6 · 正在加载模型…");
-                if let Some(path) = &self.queued_drop {
-                    ui.label(format!("等待识别：{}", path.display()));
-                }
-            } else {
-                ui.label("PP-OCRv6 · 模型未加载");
-                if ui.button("重试加载模型").clicked() {
-                    self.load_engine(Engine::load);
-                    ui.ctx().request_repaint();
-                }
-            }
-            if cfg!(windows) && !self.capture_available {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "当前进程未处于 Per-Monitor V2 DPI 模式，截图已禁用",
+                let breakpoint = panels::action_bar::breakpoint_for_width(ui.available_width());
+                panels::header::header(ui, &self.header_model(), breakpoint);
+                let action = panels::action_bar::action_bar(
+                    ui,
+                    breakpoint,
+                    self.can_capture(),
+                    !self.text.is_empty(),
+                    &self.capture_tooltip(),
                 );
-            }
-            #[cfg(windows)]
-            for warning in &self.shell.warnings {
-                ui.colored_label(ui.visuals().warn_fg_color, warning);
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            ui.separator();
-            self.editor(ui);
-            self.windows(ui.ctx());
-        });
+                self.handle_ui_action(action, ui.ctx(), frame);
+                let action = panels::header::feedback_placeholder(ui, self.placeholder_model());
+                self.handle_ui_action(action, ui.ctx(), frame);
+                let action = panels::editor_card::editor_card(ui, self, breakpoint);
+                self.handle_ui_action(action, ui.ctx(), frame);
+                self.windows(ui.ctx());
+            });
     }
 }
 
@@ -619,7 +668,11 @@ mod tests {
     fn harness_for(app: Desktop) -> Harness<'static, Desktop> {
         Harness::builder()
             .allow_missing_glyphs()
-            .build_eframe(move |_| app)
+            .with_theme(egui::Theme::Light)
+            .build_eframe(move |cc| {
+                theme::apply(&cc.egui_ctx);
+                app
+            })
     }
 
     struct StubBackend<F> {
@@ -743,14 +796,256 @@ mod tests {
     }
 
     #[test]
+    fn layout_breakpoints_show_expected_actions() {
+        for width in [720.0, 600.0, 420.0] {
+            let mut harness = harness_for(Desktop {
+                text: "测试结果".into(),
+                ..Default::default()
+            });
+            harness.set_size(egui::vec2(width, 520.0));
+            harness.run();
+            let capture = harness.get_by_label(capture_button_label()).rect();
+            assert_eq!(capture.height(), theme::BTN_LG);
+            assert_eq!(capture.top(), theme::HEADER_H + (theme::SPACE_5 / 2.0));
+            for label in [capture_button_label(), "更多操作", "历史", "设置"] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    rect.left() >= 0.0 && rect.right() <= width,
+                    "{width}: {label} {rect:?}"
+                );
+            }
+            if width >= 720.0 {
+                for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.right() <= width && rect.center().y == capture.center().y,
+                        "{label}: {rect:?}"
+                    );
+                }
+            } else {
+                for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
+                    if width < 560.0 && label == "复制全部" {
+                        let copy = harness.get_by_label(label);
+                        assert!(!copy.accesskit_node().is_disabled());
+                        assert!(copy.rect().top() > capture.bottom());
+                        continue;
+                    }
+                    assert!(harness.query_by_label(label).is_none());
+                }
+                harness.get_by_label("更多操作").click();
+                harness.run();
+                for label in [
+                    "复制全部",
+                    "合并复制",
+                    "合并断行",
+                    "查找替换",
+                    "导入旧版参数",
+                ] {
+                    harness.get_by_label(label);
+                }
+                harness.get_by_label("查找替换").click();
+                harness.run();
+                assert!(harness.state().search.open);
+                if width < 560.0 {
+                    assert_eq!(
+                        click_and_collect_copy(&mut harness, "复制全部"),
+                        ["测试结果"]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_state_actions_stack_and_pick_image_flow_preserves_cancellation() {
+        let mut harness = harness_for(Desktop::from_engine(
+            true,
+            Ok(stub_engine(text_result("图片文字"))),
+        ));
+        harness.set_size(egui::vec2(420.0, 360.0));
+        harness.run();
+        harness.get_by_label("拖入图片，或框选屏幕文字");
+        let captures: Vec<_> = harness
+            .get_all_by_label(capture_button_label())
+            .map(|node| node.rect())
+            .collect();
+        assert_eq!(captures.len(), 2);
+        let pick = harness.get_by_label("选择图片…");
+        assert_eq!(
+            pick.accesskit_node().is_disabled(),
+            !tianruo_windows_platform::FILE_DIALOG_SUPPORTED
+        );
+        assert!(pick.rect().top() >= captures[1].bottom());
+        assert!(pick.rect().bottom() <= 360.0);
+        assert!(pick.rect().right() <= 420.0);
+        harness.state_mut().text = "旧文本".into();
+        let generation = harness.state().generation;
+        harness.state_mut().on_pick_image(Ok(None));
+        assert_eq!(harness.state().text, "旧文本");
+        assert_eq!(harness.state().generation, generation);
+        assert_eq!(harness.state().pending, None);
+        harness
+            .state_mut()
+            .on_pick_image(Err(OcrError::Backend("测试选择失败".into())));
+        assert_eq!(harness.state().text, "旧文本");
+        harness.run();
+        harness.get_by_label("无法选择图片：测试选择失败");
+        harness.state_mut().on_pick_image(Ok(Some(test_png())));
+        assert_eq!(harness.state().generation, generation + 1);
+        pump_until(&mut harness, Duration::from_secs(5), |app| {
+            app.text == "图片文字"
+        });
+        assert!(harness.state().error.is_none());
+    }
+
+    #[test]
+    fn hovering_files_highlights_window_without_dropping() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        let mut harness = harness_for(Desktop::from_engine(
+            true,
+            Ok(stub_engine(move |request| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Ok(result_with_text(request, "悬停后识别"))
+            })),
+        ));
+        harness.run_steps(3);
+        let png = test_png();
+        harness.input_mut().hovered_files.push(egui::HoveredFile {
+            path: Some(png.clone()),
+            ..Default::default()
+        });
+        harness.run_steps(3);
+        assert!(harness.state().hovering_files);
+        harness.get_by_label("松开鼠标开始识别");
+        assert_eq!(harness.state().generation, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        harness.input_mut().hovered_files.clear();
+        harness.run_steps(3);
+        assert!(!harness.state().hovering_files);
+        assert!(harness.query_by_label("松开鼠标开始识别").is_none());
+        drop_file(&mut harness, &png);
+        pump_until(&mut harness, Duration::from_secs(5), |app| {
+            app.text == "悬停后识别"
+        });
+        harness.run_steps(3);
+        assert_eq!(harness.state().generation, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn find_bar_shows_count_and_not_found_without_losing_focus() {
+        let mut app = Desktop {
+            text: "天😀天😀".into(),
+            ..Default::default()
+        };
+        app.search.open = true;
+        let mut harness = harness_for(app);
+        harness.run();
+        assert!(harness.get_by_label("替换").accesskit_node().is_disabled());
+        assert!(
+            harness
+                .get_by_label("全部替换")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("查找").click();
+        harness.run();
+        harness.get_by_label("查找").type_text("天😀");
+        harness.run();
+        harness.get_by_label("1 / 2");
+        harness.get_by_label("查找下一处").click();
+        harness.run();
+        harness.get_by_label("查找下一处").click();
+        harness.run();
+        harness.get_by_label("2 / 2");
+        harness.get_by_label("查找").click();
+        harness.run();
+        harness
+            .get_by_label("查找")
+            .set_text_value_accesskit("不存在");
+        harness.run();
+        harness.get_by_label("未找到");
+        assert!(harness.get_by_label("查找").is_focused());
+        assert!(harness.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == theme::WARN_FG)
+        }));
+        assert_eq!(harness.state().text, "天😀天😀");
+    }
+
+    #[test]
+    fn editor_card_statistics_and_search_fields_fit_all_widths() {
+        for width in [720.0, 600.0, 420.0] {
+            let mut app = Desktop {
+                text: "天😀\n若".into(),
+                ..Default::default()
+            };
+            app.search.open = true;
+            let mut harness = harness_for(app);
+            harness.set_size(egui::vec2(width, 520.0));
+            harness.run();
+            harness.get_by_label("识别结果");
+            harness.get_by_label("4 字 · 2 行");
+            for label in ["查找", "替换为", "查找下一处", "替换", "全部替换"] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    rect.left() >= 0.0 && rect.right() <= width,
+                    "{width}: {label} {rect:?}"
+                );
+            }
+            if width == 720.0 {
+                let query = harness.get_by_label("查找").rect();
+                let replace = harness.get_by_label("全部替换").rect();
+                assert_eq!(query.center().y, replace.center().y);
+                let search_frame = harness
+                    .output()
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect)
+                            if rect.fill == theme::N25
+                                && rect.rect.width() > theme::BTN_SM * 8.0 =>
+                        {
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("宽布局应绘制完整查找栏底色");
+                assert_eq!(search_frame.height(), theme::BTN_SM + theme::SPACE_4);
+            }
+        }
+    }
+
+    #[test]
+    fn panel_actions_open_history_settings_and_transitional_import() {
+        for label in ["历史", "设置", "导入旧版参数"] {
+            let mut harness = harness_for(Desktop::default());
+            harness.set_size(egui::vec2(720.0, 520.0));
+            harness.run();
+            if label == "导入旧版参数" {
+                assert!(harness.query_by_label(label).is_none());
+                harness.get_by_label("更多操作").click();
+                harness.run();
+            }
+            harness.get_by_label(label).click();
+            harness.run();
+            assert_eq!(harness.state().show_history, label == "历史");
+            assert_eq!(harness.state().show_settings, label == "设置");
+            assert_eq!(harness.state().show_legacy_import, label == "导入旧版参数");
+        }
+    }
+
+    #[test]
     fn model_load_failure_shows_error_and_disables_actions() {
         let mut harness = harness_for(Desktop::from_engine(true, Err("模型文件缺失".into())));
         harness.run();
-        harness.get_by_label("PP-OCRv6 · 模型未加载");
+        harness.get_by_label("模型未加载 PP-OCRv6");
         harness.get_by_label("初始化失败：模型文件缺失");
         assert!(
             harness
-                .get_by_label(capture_button_label())
+                .get_all_by_label(capture_button_label())
+                .next()
+                .unwrap()
                 .accesskit_node()
                 .is_disabled()
         );
@@ -771,7 +1066,9 @@ mod tests {
         harness.get_by_label("当前进程未处于 Per-Monitor V2 DPI 模式，截图已禁用");
         assert!(
             harness
-                .get_by_label(capture_button_label())
+                .get_all_by_label(capture_button_label())
+                .next()
+                .unwrap()
                 .accesskit_node()
                 .is_disabled()
         );
@@ -782,10 +1079,12 @@ mod tests {
         let engine = stub_engine(text_result("ok"));
         let mut harness = harness_for(Desktop::from_engine(true, Ok(engine)));
         harness.run();
-        harness.get_by_label("PP-OCRv6 Small · 拖入 PNG 或 JPEG 图片识别");
+        harness.get_by_label("就绪 PP-OCRv6 Small");
         assert!(
             !harness
-                .get_by_label(capture_button_label())
+                .get_all_by_label(capture_button_label())
+                .next()
+                .unwrap()
                 .accesskit_node()
                 .is_disabled()
         );
@@ -811,7 +1110,7 @@ mod tests {
         assert_eq!(harness.state().text, "第一行\n第二行");
         assert_eq!(harness.state().error, None);
         harness.run();
-        harness.get_by_label("PP-OCRv6 Small · 拖入 PNG 或 JPEG 图片识别");
+        harness.get_by_label("就绪 PP-OCRv6 Small");
         let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
         assert_eq!(editor.value().as_deref(), Some("第一行\n第二行"));
 
@@ -954,7 +1253,7 @@ mod tests {
             wait_started.try_recv().is_ok()
         });
         assert_eq!(harness.state().pending, Some(Generation(1)));
-        harness.get_by_label("PP-OCRv6 Small · 正在识别…");
+        harness.get_by_label("正在识别… PP-OCRv6 Small");
 
         let editor = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
         editor.click();
@@ -1019,7 +1318,7 @@ mod tests {
         }
         harness.step();
         assert_eq!(harness.state().pending, Some(Generation(1)));
-        harness.get_by_label("PP-OCRv6 Small · 正在识别…");
+        harness.get_by_label("正在识别… PP-OCRv6 Small");
 
         drop_file(&mut harness, &test_png());
         harness.step();
@@ -1048,7 +1347,7 @@ mod tests {
         assert_eq!(harness.state().text, "新结果");
         assert_eq!(harness.state().error, None);
         harness.run();
-        harness.get_by_label("PP-OCRv6 Small · 拖入 PNG 或 JPEG 图片识别");
+        harness.get_by_label("就绪 PP-OCRv6 Small");
     }
 
     #[test]
@@ -1276,6 +1575,7 @@ mod tests {
         });
         app.load_engine(|_| Ok(fake_engine()));
         let ctx = egui::Context::default();
+        theme::apply(&ctx);
         let mut output = ctx.run_ui(Default::default(), |ui| {
             app.poll_engine(&ctx);
             app.text = "天\n若".into();
