@@ -32,7 +32,6 @@ pub enum Action {
     Find,
     History,
     Settings,
-    RetryLoad,
 }
 
 /// 截图按钮保持固定名称，快捷键由独立键帽展示。
