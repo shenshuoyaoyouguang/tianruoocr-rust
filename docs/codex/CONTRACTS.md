@@ -207,3 +207,4 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | T07B 删除旧Settings::ui及迁移启动load_report时，可同步删除仅供旧UI使用的egui导入、更新settings模块说明，并给仍保留兼容的load/read入口加带原因的dead_code标记；不改解析/校验/保存逻辑或原测试 | T07B申请、主代理批准 | T07B、T09 |
 | 2027-01-01 | T07B 可在main::start_capture入口加layer非None时直接返回的最小守卫，覆盖托盘/全局热键经该入口发起截图的路径，避免模态期间触发背景截图；不得修改shell实现或其它OCR请求语义，附无状态改变的直接测试 | T07B申请、主代理批准 | T07B、T04B、T09 |
 | 2027-01-01 | W4线程断开接线发现通用加载矩阵明确禁止Ready→Failed，新增EngineFailure::WorkerStopped及EnginePhase::worker_stopped专用领域事件；原16格转换矩阵与断言保持不变。T04A原任务代理只补状态模块与内联测试，T04B消费专用事件并核实返回值；现有worker.try_recv的Disconnected不等同探测所有线程异常退出，报告不得扩大保证 | 主代理、接口/OCR语义审计 | T04A、T04B、T09 |
+| 2027-01-01 | T05 最小追加 onnx/paddle 两个 initialize_runtime 入口，复用原初始化成功缓存与失败重试，不新增依赖、不改推理；T04B 在模型文件校验后显式调用并仅将此处错误分类为 Runtime，其余模型构建错误分类为 LoadFailed。禁止按错误文字猜测，补独立子进程与真实模型验证 | 主代理、T04B 接线预检 | T05、T04B、T09 |
