@@ -1,10 +1,15 @@
 mod capture;
 mod editor;
+mod history;
 mod image_load;
 mod legacy_config;
+mod panels;
 mod settings;
 #[cfg(any(windows, test))]
 mod shell;
+mod state;
+mod theme;
+mod widgets;
 
 use eframe::egui;
 use std::{
