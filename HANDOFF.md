@@ -57,6 +57,7 @@ tools/benchmark_paddleocr.py  PaddleOCR 3.8 官方 ONNX pipeline 基准工具
 - `OcrOptions` 是 PP-OCRv6 detector 配置。参数由 `validate()` 检查。
 - `OcrBackend` 接收 `OcrRequest`，结果必须回显 generation。
 - `OcrWorker` 只保留最新待处理任务，旧任务结果会被丢弃。`Drop` 是非阻塞的，显式 `shutdown` 才会 join。
+- `OcrWorker::cancel(generation)` 仅取消匹配的排队/执行请求；`try_recv_event()` 返回带 generation 的 `OcrEvent`，过期进度与结果均丢弃。`Cancelled` 不覆盖已有文字、不写历史、不弹识别失败，旧 backend 的默认 `recognize_with` 仍委托 `recognize`。取消注册 guard 释放不等待已复制或正在执行的通知，不能把 `drop` 当作旧回调全部结束的屏障；每次 ONNX 推理使用独立终止选项，避免取消污染下一次请求。
 - `PaddleOcr::load(root, ModelSize, intra_threads)` 读取 PaddleX 模型目录内的 `inference.onnx` 和 `inference.yml`。
 - `Capture::start(ctx, frame)` 从 eframe 当前窗口句柄开始。Windows capture 先隐藏主窗口并等待 `DwmFlush`，再用 GDI 捕获虚拟桌面。Win32 选择窗口按物理像素覆盖虚拟桌面，鼠标拖动绘制边框，松开后只将边框内裁剪图送入 OCR。
 - Per-Monitor V2 DPI awareness 在 eframe 创建窗口之前设置。如果设置失败而现有线程 context 不是 PMv2，截图按钮必须禁用。
@@ -94,11 +95,13 @@ python -m pip install -r tools/requirements-paddle-benchmark.txt
 
 当前基准记录在 `benchmarks/ppocrv6-linux-smoke.md`。测试使用 Intel Core i5-13600KF host，但容器只暴露 4 个逻辑 CPU。完整输入图为仓库 `images/6752d5502fadfb2c5d7bfc4a15004997713f7aafed5b2b1e8766ec6723a0d4e3.png`，尺寸 1718×926。
 
+UI 重设计另有 [Windows 本机交错测量](benchmarks/ui-redesign-perf.md)：small、2线程、760×260固定样例，旧新各49个样本；p50 为62.6113→62.2221ms，p95为64.3184→64.6668ms，平均RSS增加2.921875MiB。首次异常变慢、重复测量与适用边界均保留，不能据此宣称明显提速或进程内存降低，也不能与不同输入的Linux大图结果直接比较。本机small官方与桌面真模型测试已实际运行；tiny/medium/方向模型没有验证。
+
 PP-OCRv6 ONNX pipeline 的 full image 结果大约为 tiny p50 268 ms、small p50 681 ms、medium p50 2566 ms。Rust backend 设 2 个 intra-op threads，完整图 7 次 warm runs 大约 tiny p50 203 ms、small p50 706 ms。小 crop 480×90 上 tiny、small、medium 都逐字识别出两行目标文本，Rust tiny p50 约 20 ms。
 
 这些值只能用于模型候选和本机 smoke 测试。它们不是旧版对比。Python pipeline 和 Rust preprocessing/runtime 路径不同，因此不把两者差值归因成 Rust 框架带来的提升。厂商 PP-OCRv6 识别分数 tiny/small/medium 是 73.5/81.3/83.2，属于 Paddle 自己的测试集，也不等价于本应用的准确率。
 
-官方 PaddlePaddle CPU pipeline 在这台环境的首次运行曾报 PIR/oneDNN `NotImplementedError`。ONNX Runtime 路径运行成功。Windows ONNX runtime 和真实 Windows 延迟仍需用户目标机验证。
+官方 PaddlePaddle CPU pipeline 在这台环境的首次运行曾报 PIR/oneDNN `NotImplementedError`。ONNX Runtime 路径运行成功。Windows目标机的完整桌面交互、多种输入尺寸和混合DPI仍需实机验证；上述单一small样例测量不能替代这些检查。
 
 ## 验证命令
 
