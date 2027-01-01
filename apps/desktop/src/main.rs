@@ -3163,10 +3163,7 @@ mod tests {
             output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
                 <= Duration::from_millis(50)
         );
-        assert!(matches!(
-            app.phase,
-            EnginePhase::Loading | EnginePhase::Reloading
-        ));
+        assert!(matches!(app.phase, EnginePhase::Reloading));
         assert!(!app.can_capture());
         release.send(()).unwrap();
         await_engine(&mut app);

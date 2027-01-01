@@ -17,7 +17,6 @@ use eframe::egui;
 
 /// 反馈区请求调用方执行的动作；关闭索引对应原始 FeedbackModel.alerts。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "T04B 最终接线阶段由主窗口消费")]
 pub enum FeedbackAction {
     /// 重新加载模型。
     RetryLoad,
@@ -35,7 +34,6 @@ pub enum FeedbackAction {
 ///
 /// `toast` 保留冻结接口；仅由主窗口调用其 paint，避免同一帧出现重复短提示。
 /// `detail_open` 只控制识别错误原始详情，不改变模型或动作。
-#[allow(dead_code, reason = "T04B 最终接线阶段替换主窗口反馈占位")]
 pub fn area(
     ui: &mut egui::Ui,
     model: &FeedbackModel,
