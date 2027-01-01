@@ -17,6 +17,7 @@ mod theme;
 mod widgets;
 
 use eframe::egui;
+use history::{HistoryAction, HistoryEntry};
 use state::{
     CompletionView, EngineFailure, EnginePhase, FeedbackInput, FeedbackModel, OutcomeKind,
 };
@@ -29,10 +30,10 @@ use std::{
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tianruo_core::{
-    Generation, ImageInput, OcrCompletion, OcrEvent, OcrOptions, OcrRequest, OcrWorker,
+    Generation, ImageInput, OcrCompletion, OcrEvent, OcrMetrics, OcrOptions, OcrRequest, OcrWorker,
 };
 use tianruo_paddle_ocr::{ModelSize, PaddleOcr, read_image};
 
@@ -144,7 +145,7 @@ struct Desktop {
     pending: Option<Generation>,
     text: String,
     reset_editor: bool,
-    history: VecDeque<String>,
+    history: VecDeque<HistoryEntry>,
     show_history: bool,
     hovering_files: bool,
     editor_open: bool,
@@ -631,8 +632,7 @@ impl Desktop {
             }
             Some(Action::Merge) => self.merge_text(),
             Some(Action::Find) => self.search.open = !self.search.open,
-            // INTEGRATION(T06B): 保留历史动作，改接抽屉视图状态。
-            Some(Action::History) => self.show_history = !self.show_history,
+            Some(Action::History) => self.toggle_history(),
             Some(Action::Settings) => self.open_settings(),
             None => {}
         }
@@ -729,7 +729,9 @@ impl Desktop {
             }
             return None;
         }
-        let mut text = completion.result.ok()?.text();
+        let result = completion.result.ok()?;
+        let mut text = result.text();
+        let metrics = result.metrics;
         if self.settings.merge_lines {
             text = tianruo_core::merge_lines(&text);
         }
@@ -737,8 +739,9 @@ impl Desktop {
         self.retry_path = None;
         self.search.reset();
         self.reset_editor = true;
-        self.record_history(&text);
-        self.text = text;
+        let text: Arc<str> = text.into();
+        self.text = text.to_string();
+        self.record_history(text, metrics);
         self.settings.auto_copy.then(|| {
             let mut copy = self.text.clone();
             if self.settings.append_newline {
@@ -748,15 +751,67 @@ impl Desktop {
         })
     }
 
-    // INTEGRATION(T06B): 升级为 Arc<str> + metrics，成功结果只经此处写历史。
-    fn record_history(&mut self, text: &str) {
-        self.history.push_back(text.to_owned());
+    /// 唯一历史写入口；队列从旧到新，时间只在接收有效结果时读取一次。
+    /// 成功且非空、非取消、非过期的 receive 路径调用此签名。
+    fn record_history(&mut self, text: Arc<str>, metrics: OcrMetrics) {
+        self.history.push_back(HistoryEntry {
+            text,
+            metrics,
+            at: Instant::now(),
+            local: tianruo_windows_platform::local_now(),
+        });
         self.trim_history();
     }
 
+    /// 按当前设置及时丢弃最旧快照；logic 每帧与保存设置后均可幂等调用。
     fn trim_history(&mut self) {
         while self.history.len() > self.settings.history_limit {
             self.history.pop_front();
+        }
+    }
+
+    fn toggle_history(&mut self) {
+        if self.show_history {
+            self.show_history = false;
+        } else {
+            self.close_layer();
+            self.show_history = true;
+        }
+    }
+
+    /// 显示顺序最新在前，取回动作时只在这里将下标反转一次。
+    fn handle_history_action(&mut self, action: Option<HistoryAction>, ctx: &egui::Context) {
+        match action {
+            Some(HistoryAction::Copy(index)) => {
+                if let Some(entry) = self.history.iter().rev().nth(index) {
+                    let text = Arc::clone(&entry.text);
+                    self.copy_with_toast(ctx, &text);
+                }
+            }
+            Some(HistoryAction::Load(index)) => {
+                if let Some(entry) = self.history.iter().rev().nth(index) {
+                    self.text = entry.text.to_string();
+                    self.pending = None;
+                    self.recognizing = false;
+                    self.progress_percent = None;
+                    self.last_completion = None;
+                    self.retry_image = None;
+                    self.retry_path = None;
+                    self.search = editor::Search::default();
+                    self.reset_editor = true;
+                    self.editor_open = true;
+                    self.toast.show("已载入编辑");
+                }
+            }
+            Some(HistoryAction::Clear) => {
+                self.history.clear();
+                self.toast.show("已清空历史");
+            }
+            Some(HistoryAction::AdjustLimit) => {
+                // T07B 没有分组定位 API，先打开设置，由“数据”分组调整历史条数。
+                self.open_settings();
+            }
+            None => {}
         }
     }
 
@@ -773,12 +828,14 @@ impl Desktop {
 
     // INTEGRATION(T03B)：新操作栏沿用这两个入口，避免另建模态开关。
     fn open_settings(&mut self) {
+        self.show_history = false;
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
         self.layer.open(state::Layer::Settings);
     }
 
     fn open_import(&mut self) {
+        self.show_history = false;
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
         self.layer.open(state::Layer::Import);
@@ -900,34 +957,119 @@ impl Desktop {
             }
             state::Layer::None => {}
         }
-        self.trim_history();
-        let mut copy = None;
-        egui::Window::new("识别历史")
-            .open(&mut self.show_history)
-            .default_width(380.0)
-            .show(ctx, |ui| {
-                if self.history.is_empty() {
-                    ui.label("本次会话还没有识别记录");
-                    return;
-                }
-                if ui.button("清空历史").clicked() {
-                    self.history.clear();
-                }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for text in self.history.iter().rev() {
-                        ui.separator();
-                        if ui.button("复制").clicked() {
-                            copy = Some(text.clone());
-                        }
-                        ui.label(text);
-                    }
-                });
-            });
-        if let Some(text) = copy {
-            self.copy_with_toast(ctx, &text);
-        }
-        // 所有次级层和复制共用唯一短提示绘制位置；paint 自行预约 1.8 秒到期重绘。
+        // 所有次级层和复制共用唯一短提示绘制位置。
         self.toast.paint(ctx);
+    }
+
+    /// 工作区宽屏并排；中窄屏覆盖绘制，编辑区始终保留整块宽度。
+    fn workspace(
+        &mut self,
+        ui: &mut egui::Ui,
+        breakpoint: panels::action_bar::Breakpoint,
+    ) -> Option<panels::action_bar::Action> {
+        let workspace = ui.available_rect_before_wrap();
+        let wide = breakpoint == panels::action_bar::Breakpoint::Wide;
+        let mut editor_rect = workspace;
+        let mut drawer_rect = workspace.shrink2(egui::vec2(theme::SPACE_4, theme::SPACE_2));
+        drawer_rect.set_left((drawer_rect.right() - theme::DRAWER_WIDTH).max(drawer_rect.left()));
+        if breakpoint == panels::action_bar::Breakpoint::Narrow {
+            // 最窄档占整窗高度，左侧保留可点击关闭的区域；不改编辑器布局。
+            let viewport = ui.ctx().content_rect();
+            drawer_rect.set_top(viewport.top() + theme::SPACE_2);
+            drawer_rect.set_bottom(viewport.bottom() - theme::SPACE_2);
+        }
+        if self.show_history && wide {
+            // editor_card 自带左右 SPACE_4；让可见卡片与抽屉相隔 SPACE_3。
+            editor_rect.set_right(drawer_rect.left() - theme::SPACE_3 + theme::SPACE_4);
+        }
+        let editor = ui.scope_builder(
+            egui::UiBuilder::new()
+                .scope_id(egui::Id::unique("main_editor"))
+                .max_rect(editor_rect)
+                .accessibility_label("编辑工作区")
+                .accessibility_role(egui::accesskit::Role::Group),
+            |ui| {
+                ui.set_min_size(editor_rect.size());
+                panels::editor_card::editor_card(ui, self, breakpoint)
+            },
+        );
+        editor
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "编辑工作区"));
+        if self.show_history {
+            let entries: Vec<_> = self.history.iter().rev().cloned().collect();
+            let now = Instant::now();
+            let local = tianruo_windows_platform::local_now();
+            let draw = |ui: &mut egui::Ui| {
+                let drawer = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .scope_id(egui::Id::unique("history_drawer"))
+                        .max_rect(ui.max_rect())
+                        .accessibility_label("历史抽屉")
+                        .accessibility_role(egui::accesskit::Role::Group),
+                    |ui| {
+                        ui.set_min_size(ui.available_size());
+                        panels::history_drawer::show(ui, &entries, now, local)
+                    },
+                );
+                drawer
+                    .response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "历史抽屉"));
+                drawer.inner
+            };
+            let action = if wide {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(drawer_rect), draw)
+                    .inner
+            } else {
+                let overlay_id = egui::Id::unique("history_overlay");
+                let was_visible = ui.ctx().memory(|memory| {
+                    memory.areas().visible_last_frame(&egui::LayerId::new(
+                        egui::Order::Foreground,
+                        overlay_id,
+                    ))
+                });
+                let action = egui::Area::new(overlay_id)
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(drawer_rect.min)
+                    .movable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_size(drawer_rect.size());
+                        ui.set_max_size(drawer_rect.size());
+                        draw(ui)
+                    })
+                    .inner;
+                if breakpoint == panels::action_bar::Breakpoint::Narrow {
+                    // 全高覆盖会挡住操作栏，在左侧保留区域提供具名关闭入口。
+                    let close = egui::Area::new(egui::Id::unique("history_overlay_close"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(
+                            drawer_rect.min - egui::vec2(theme::BTN_MD + theme::SPACE_1, 0.0),
+                        )
+                        .movable(false)
+                        .show(ui.ctx(), |ui| {
+                            widgets::button::icon_button(ui, widgets::icons::CLOSE, "关闭历史")
+                        });
+                    if close.inner.clicked() {
+                        self.show_history = false;
+                    }
+                }
+                // 首次打开的点击来自操作栏；之后整窗外部点击都关闭覆盖层。
+                if was_visible
+                    && ui.input(|input| {
+                        input.pointer.any_click()
+                            && input
+                                .pointer
+                                .interact_pos()
+                                .is_some_and(|pos| !drawer_rect.contains(pos))
+                    })
+                {
+                    self.show_history = false;
+                }
+                action
+            };
+            self.handle_history_action(action, ui.ctx());
+        }
+        editor.inner
     }
 
     fn receive_progress(&mut self, generation: Generation, event: OcrEvent) {
@@ -990,6 +1132,14 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.trim_history();
+        if self.layer != state::Layer::None
+            || (self.show_history
+                && ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
+            self.show_history = false;
+        }
         self.poll_engine(ctx);
         #[cfg(windows)]
         self.poll_shell(ctx, _frame);
@@ -1047,7 +1197,8 @@ impl eframe::App for Desktop {
                     })
                     .inner;
                 self.handle_feedback_action(action, &model);
-                let action = panels::editor_card::editor_card(ui, self, breakpoint);
+                // INTEGRATION(T06B)：沿用主窗口四段布局，只在工作区接入抽屉。
+                let action = self.workspace(ui, breakpoint);
                 self.handle_ui_action(action, ui.ctx(), frame);
                 self.windows(ui.ctx());
                 self.sync_shell_status(&model);
@@ -1918,6 +2069,280 @@ mod tests {
         }
     }
 
+    fn history_entries(texts: &[&str]) -> VecDeque<HistoryEntry> {
+        let mut app = Desktop::default();
+        for text in texts {
+            app.record_history(Arc::from(*text), OcrMetrics::default());
+        }
+        app.history
+    }
+
+    fn history_texts(app: &Desktop) -> Vec<&str> {
+        app.history
+            .iter()
+            .map(|entry| entry.text.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn history_success_preserves_metrics_time_and_copy_does_not_load() {
+        let mut app = Desktop::default();
+        app.record_history(Arc::from("旧记录"), OcrMetrics::default());
+        app.pending = Some(Generation(7));
+        let mut completion = result(7, "天若\n文字");
+        let metrics = OcrMetrics {
+            chars: 5,
+            lines: 2,
+            blocks: 1,
+            total_ms: 720,
+            detect_ms: 120,
+            recognize_ms: 600,
+            confidence: Some(1.0),
+        };
+        completion.result.as_mut().unwrap().metrics = metrics;
+        let before = Instant::now();
+        app.receive(completion);
+        let entry = app.history.back().unwrap();
+        assert_eq!(entry.text.as_ref(), "天若\n文字");
+        assert_eq!(entry.metrics, metrics);
+        assert!(entry.at >= before && entry.at <= Instant::now());
+        assert!((1..=12).contains(&entry.local.month));
+        assert!((1..=31).contains(&entry.local.day));
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(720.0, 520.0));
+        h.run();
+        h.get_by_label("历史").click();
+        h.run();
+        let drawer = h.get_by_label("历史抽屉");
+        drawer.get_by_label("识别历史");
+        drawer.get_by_label("天若 文字");
+        drawer.get_by_label("刚刚 · 5 字 · 0.72 s");
+        drawer.get_by_label("旧记录").hover();
+        h.run();
+        assert_eq!(click_and_collect_copy(&mut h, "复制"), ["旧记录"]);
+        h.get_by_label("已复制 3 个字符");
+        assert_eq!(h.state().text, "天若\n文字");
+        assert_eq!(history_texts(h.state()), ["旧记录", "天若\n文字"]);
+        assert_eq!(h.get_all_by_label("识别历史").count(), 1);
+        assert_eq!(
+            h.get_by_label("历史抽屉").accesskit_node().role(),
+            egui::accesskit::Role::Group
+        );
+    }
+
+    #[test]
+    fn history_load_clears_pending_search_and_ignores_late_completion() {
+        let mut app = Desktop {
+            text: "正在编辑".into(),
+            history: history_entries(&["要载入的文字", "新记录"]),
+            show_history: true,
+            pending: Some(Generation(8)),
+            recognizing: true,
+            progress_percent: Some(50.0),
+            last_completion: Some(CompletionView::from_completion(failure(7).result.as_ref())),
+            retry_image: Some(ImageInput::from_rgb8(1, 1, vec![0; 3]).unwrap()),
+            retry_path: Some(PathBuf::from("unused-history-retry.png")),
+            ..Default::default()
+        };
+        app.search.open = true;
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(720.0, 520.0));
+        h.run();
+        h.get_by_label("查找").click();
+        h.get_by_label("查找").type_text("正在");
+        h.run();
+        h.get_by_label("1 / 1");
+        h.get_by_label("要载入的文字").hover();
+        h.run();
+        h.get_by_label("载入编辑").click();
+        h.run();
+        let pending_after_load = h.state().pending;
+        assert_eq!(h.state().text, "要载入的文字");
+        assert!(h.state().editor_open);
+        assert!(!h.state().search.open);
+        assert!(h.state().show_history);
+        assert!(!h.state().recognizing);
+        assert_eq!(h.state().progress_percent, None);
+        assert!(h.state().retry_image.is_none());
+        assert!(h.state().retry_path.is_none());
+        h.get_by_label("已载入编辑");
+        h.state_mut().receive(result(8, "迟到结果"));
+        h.state_mut().receive(failure(8));
+        h.state_mut()
+            .receive_progress(Generation(8), OcrEvent::Recognizing { index: 1, total: 1 });
+        assert_eq!(h.state().text, "要载入的文字");
+        assert_eq!(pending_after_load, None);
+        assert!(h.state().last_completion.is_none());
+        assert_eq!(h.state().progress_percent, None);
+        assert!(matches!(h.state().phase, EnginePhase::Failed(_)));
+        assert_eq!(history_texts(h.state()), ["要载入的文字", "新记录"]);
+        h.state_mut().search.open = true;
+        h.run();
+        assert_eq!(h.get_by_label("查找").value().as_deref(), Some(""));
+        assert!(h.get_by_label("查找下一处").accesskit_node().is_disabled());
+        assert!(h.query_by_label("1 / 1").is_none());
+    }
+
+    #[test]
+    fn history_clear_requires_confirmation_and_adjust_limit_opens_settings() {
+        let mut h = harness_for(Desktop {
+            text: "当前编辑".into(),
+            history: history_entries(&["旧记录"]),
+            show_history: true,
+            ..Default::default()
+        });
+        h.set_size(egui::vec2(720.0, 520.0));
+        h.run();
+        h.get_by_label("清空历史").click();
+        h.run();
+        assert_eq!(h.state().history.len(), 1);
+        h.get_by_label("清空全部 1 条记录？");
+        h.get_by_label("取消").click();
+        h.run();
+        assert_eq!(h.state().history.len(), 1);
+        h.get_by_label("清空历史").click();
+        h.run();
+        h.get_by_label("清空").click();
+        h.run();
+        assert!(h.state().history.is_empty());
+        assert_eq!(h.state().text, "当前编辑");
+        h.get_by_label("已清空历史");
+        h.get_by_label("还没有识别记录");
+        h.get_by_label("调整条数").click();
+        h.run();
+        assert_eq!(h.state().layer, state::Layer::Settings);
+        assert!(!h.state().show_history);
+        h.get_by_label("数据");
+        assert!(h.query_by_label("历史抽屉").is_none());
+    }
+
+    #[test]
+    fn history_limit_three_keeps_only_newest_drawer_entries() {
+        let mut app = Desktop {
+            show_history: true,
+            ..Default::default()
+        };
+        app.settings.history_limit = 3;
+        for id in 1..=5 {
+            app.pending = Some(Generation(id));
+            app.receive(result(id, &format!("历史第{id}条")));
+        }
+        assert_eq!(history_texts(&app), ["历史第3条", "历史第4条", "历史第5条"]);
+        let mut h = harness_for(app);
+        h.set_size(egui::vec2(720.0, 520.0));
+        h.run();
+        let drawer = h.get_by_label("历史抽屉");
+        let newest = drawer.get_by_label("历史第5条").rect();
+        let middle = drawer.get_by_label("历史第4条").rect();
+        let oldest = drawer.get_by_label("历史第3条").rect();
+        assert!(newest.top() < middle.top() && middle.top() < oldest.top());
+        assert!(drawer.query_by_label("历史第1条").is_none());
+        assert!(drawer.query_by_label("历史第2条").is_none());
+    }
+
+    #[test]
+    fn history_drawer_has_wide_columns_and_narrow_overlay_without_editor_shrink() {
+        for (width, height) in [(720.0, 520.0), (600.0, 480.0), (420.0, 360.0)] {
+            let mut h = harness_for(Desktop {
+                text: "编辑区".into(),
+                history: history_entries(&["历史记录"]),
+                ..Default::default()
+            });
+            h.set_size(egui::vec2(width, height));
+            h.run();
+            let editor_before = h.get_by_label("编辑工作区").rect();
+            h.get_by_label("历史").click();
+            h.run();
+            let drawer = h.get_by_label("历史抽屉").rect();
+            let editor_after = h.get_by_label("编辑工作区").rect();
+            assert_eq!(drawer.width(), theme::DRAWER_WIDTH, "{width}: {drawer:?}");
+            assert!(
+                drawer.right() <= width && drawer.bottom() <= height,
+                "{width}: {drawer:?}"
+            );
+            assert!(editor_after.width() >= 340.0);
+            if width >= 720.0 {
+                assert!(editor_after.right() <= drawer.left() + theme::SPACE_4);
+                let text = h
+                    .get_by_role(egui::accesskit::Role::MultilineTextInput)
+                    .rect();
+                assert!(
+                    text.width() >= 340.0,
+                    "实际文字区必须保留最小宽度：{text:?}"
+                );
+            } else {
+                assert_eq!(editor_after, editor_before);
+                assert!(editor_after.intersects(drawer));
+                if width == 600.0 {
+                    h.get_by_label("更多操作").click();
+                    h.run();
+                }
+                h.get_by_label("复制全部");
+            }
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(!h.state().show_history);
+            assert!(h.query_by_label("历史抽屉").is_none());
+            h.get_by_label("历史").click();
+            h.run();
+            if width >= 560.0 {
+                h.get_by_label("历史").click();
+            } else {
+                let viewport_top = theme::SPACE_2;
+                assert_eq!(h.get_by_label("历史抽屉").rect().top(), viewport_top);
+                assert_eq!(
+                    h.get_by_label("历史抽屉").rect().height(),
+                    height - theme::SPACE_4
+                );
+                let close = h.get_by_label("关闭历史");
+                assert_eq!(close.accesskit_node().role(), egui::accesskit::Role::Button);
+                assert!(close.rect().left() >= theme::SPACE_8);
+                assert!(close.rect().right() <= h.get_by_label("历史抽屉").rect().left());
+                close.click();
+            }
+            h.run();
+            assert!(!h.state().show_history);
+        }
+    }
+
+    #[test]
+    fn history_overlay_closes_on_outside_click_and_layers_are_mutually_exclusive() {
+        let mut h = harness_for(Desktop {
+            text: "编辑区".into(),
+            show_history: true,
+            ..Default::default()
+        });
+        h.set_size(egui::vec2(420.0, 360.0));
+        h.run();
+        for y in [300.0, theme::SPACE_4] {
+            h.state_mut().show_history = true;
+            h.run();
+            let pos = egui::pos2(theme::SPACE_5, y);
+            h.drag_at(pos);
+            h.drop_at(pos);
+            h.run();
+            assert!(!h.state().show_history, "整窗左侧外部点击应关闭：{pos:?}");
+        }
+        for layer in [state::Layer::Settings, state::Layer::Import] {
+            h.state_mut().toggle_history();
+            match layer {
+                state::Layer::Settings => h.state_mut().open_settings(),
+                state::Layer::Import => h.state_mut().open_import(),
+                state::Layer::None => unreachable!(),
+            }
+            h.run();
+            assert!(!h.state().show_history);
+            assert_eq!(h.state().layer, layer);
+            h.state_mut().toggle_history();
+            h.run();
+            assert!(h.state().show_history);
+            assert_eq!(h.state().layer, state::Layer::None);
+            assert!(h.query_by_label("保存设置").is_none());
+            assert!(h.query_by_label("应用到当前会话").is_none());
+            h.get_by_label("历史抽屉");
+        }
+    }
+
     #[test]
     fn history_keeps_twenty_successful_snapshots_and_ignores_invalid_results() {
         let mut app = Desktop::default();
@@ -1935,24 +2360,21 @@ mod tests {
         assert_eq!(app.receive(failure(23)), None);
         assert_eq!(app.text, "正在编辑");
         assert_eq!(app.history.len(), 20);
-        assert_eq!(app.history.front().unwrap(), "2");
-        assert_eq!(app.history.back().unwrap(), "21");
+        assert_eq!(app.history.front().unwrap().text.as_ref(), "2");
+        assert_eq!(app.history.back().unwrap().text.as_ref(), "21");
     }
 
     #[test]
     fn lowering_history_limit_keeps_newest_entries_before_next_result() {
         let mut app = Desktop {
-            history: ["一", "二", "三", "四"].map(String::from).into(),
+            history: history_entries(&["一", "二", "三", "四"]),
             layer: state::Layer::Settings,
             ..Default::default()
         };
         app.settings.history_limit = 2;
-        let ctx = egui::Context::default();
-        theme::apply(&ctx);
-        ctx.run_ui(Default::default(), |_| app.windows(&ctx))
-            .textures_delta
-            .clear();
-        assert_eq!(app.history, ["三", "四"]);
+        let mut harness = harness_for(app);
+        harness.run();
+        assert_eq!(history_texts(harness.state()), ["三", "四"]);
     }
 
     struct ModalFile(PathBuf);
@@ -2064,7 +2486,7 @@ mod tests {
         let file = ModalFile::new("save");
         let mut app = Desktop {
             settings_save_path: Some(file.0.clone()),
-            history: ["一", "二", "三", "四"].map(String::from).into(),
+            history: history_entries(&["一", "二", "三", "四"]),
             ..Default::default()
         };
         app.open_settings();
@@ -2089,7 +2511,7 @@ mod tests {
         harness.run();
         harness.get_by_label("已保存，重启后生效");
         assert_eq!(harness.state().settings.model, ModelSize::Tiny);
-        assert_eq!(harness.state().history, ["三", "四"]);
+        assert_eq!(history_texts(harness.state()), ["三", "四"]);
         assert!(
             matches!(harness.state().phase, EnginePhase::Failed(_)),
             "保存不自动加载模型"
@@ -2657,7 +3079,7 @@ mod tests {
                 assert_eq!(app.receive(result(1, "文字")), None);
                 assert_eq!(app.text, "文字");
                 assert_eq!(app.history.len(), 1);
-                assert_eq!(app.history[0], "文字");
+                assert_eq!(app.history[0].text.as_ref(), "文字");
             }
         }
     }
@@ -2688,7 +3110,7 @@ mod tests {
             })),
         );
         app.text = "旧文本".into();
-        app.history.push_back("旧历史".into());
+        app.history = history_entries(&["旧历史"]);
         let mut harness = harness_for(app);
         harness.run();
         drop_file(&mut harness, &test_png());
@@ -2698,7 +3120,7 @@ mod tests {
         harness.get_by_label("取消识别").click();
         harness.run_steps(3);
         assert_eq!(harness.state().text, "旧文本");
-        assert_eq!(harness.state().history, ["旧历史"]);
+        assert_eq!(history_texts(harness.state()), ["旧历史"]);
         assert_eq!(harness.state().pending, None);
         assert!(!harness.state().feedback_model().busy);
         assert!(harness.query_by_label("取消识别").is_none());
@@ -2720,7 +3142,7 @@ mod tests {
         pump_until(&mut harness, Duration::from_secs(2), |app| {
             app.text == "新结果"
         });
-        assert_eq!(harness.state().history, ["旧历史", "新结果"]);
+        assert_eq!(history_texts(harness.state()), ["旧历史", "新结果"]);
     }
 
     #[test]
@@ -2730,7 +3152,7 @@ mod tests {
         app.recognizing = true;
         app.progress_percent = Some(25.0);
         app.text = "手工编辑".into();
-        app.history.push_back("历史".into());
+        app.history = history_entries(&["历史"]);
         let before = app.feedback_model();
         for completion in [
             result(1, "旧结果"),
@@ -2744,7 +3166,7 @@ mod tests {
             assert_eq!(app.feedback_model(), before);
             assert_eq!(app.pending, Some(Generation(2)));
             assert_eq!(app.text, "手工编辑");
-            assert_eq!(app.history, ["历史"]);
+            assert_eq!(history_texts(&app), ["历史"]);
         }
         app.receive_progress(
             Generation(1),
@@ -2811,7 +3233,7 @@ mod tests {
         }
         app.pending = Some(Generation(4));
         assert_eq!(app.receive(result(4, "成功")).as_deref(), Some("成功"));
-        assert_eq!(app.history, ["成功"]);
+        assert_eq!(history_texts(&app), ["成功"]);
     }
 
     #[test]
@@ -2841,7 +3263,7 @@ mod tests {
         assert_eq!(app.pending, Some(Generation(2)));
         await_ocr(&mut app);
         assert_eq!(app.text, "重试成功");
-        assert_eq!(app.history, ["重试成功"]);
+        assert_eq!(history_texts(&app), ["重试成功"]);
         assert!(app.retry_image.is_none());
         assert!(app.retry_path.is_none());
     }
@@ -2862,7 +3284,7 @@ mod tests {
             })),
         );
         app.text = "编辑保留".into();
-        app.history.push_back("原历史".into());
+        app.history = history_entries(&["原历史"]);
         app.begin_request();
         app.submit_image(ImageInput::from_rgb8(1, 1, vec![1; 3]).unwrap());
         wait_started.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -2881,7 +3303,7 @@ mod tests {
         app.poll_engine(&egui::Context::default());
         assert!(!called.load(Ordering::SeqCst));
         assert_eq!(app.text, "编辑保留");
-        assert_eq!(app.history, ["原历史"]);
+        assert_eq!(history_texts(&app), ["原历史"]);
         app.loader = Some(
             image_load::Loader::spawn(|path| {
                 assert_eq!(path, Path::new("B"));
@@ -2896,7 +3318,7 @@ mod tests {
         await_ocr(&mut app);
         assert_eq!(app.generation, 3);
         assert_eq!(app.text, "9");
-        assert_eq!(app.history, ["原历史", "9"]);
+        assert_eq!(history_texts(&app), ["原历史", "9"]);
     }
 
     #[test]
@@ -3003,7 +3425,7 @@ mod tests {
     fn copy_all_merged_history_and_auto_copy_share_character_count_toast() {
         let mut app = Desktop::from_engine(true, Ok(fake_engine()));
         app.text = "天\n若".into();
-        app.history.push_back("历史文字".into());
+        app.history = history_entries(&["历史文字"]);
         let mut harness = harness_for(app);
         harness.run();
         assert_eq!(click_and_collect_copy(&mut harness, "复制全部"), ["天\n若"]);
@@ -3011,6 +3433,8 @@ mod tests {
         assert_eq!(click_and_collect_copy(&mut harness, "合并复制"), ["天若"]);
         harness.get_by_label("已复制 2 个字符");
         harness.state_mut().show_history = true;
+        harness.run();
+        harness.get_by_label("历史文字").hover();
         harness.run();
         assert_eq!(click_and_collect_copy(&mut harness, "复制"), ["历史文字"]);
         harness.get_by_label("已复制 4 个字符");
