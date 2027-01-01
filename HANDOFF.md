@@ -56,6 +56,7 @@ tools/benchmark_paddleocr.py  PaddleOCR 3.8 官方 ONNX pipeline 基准工具
 - `tianruo_core::ImageInput` 要求非零宽高、足够 stride 和精确 `stride × height` bytes。图像边界应继续执行校验。
 - `OcrOptions` 是 PP-OCRv6 detector 配置。参数由 `validate()` 检查。
 - `OcrBackend` 接收 `OcrRequest`，结果必须回显 generation。
+- `OcrResult::metrics` 包含总耗时、检测耗时、裁剪识别耗时、块数、字符数、行数及字符加权置信度。`OcrMetrics::from_blocks` 与 `text()` 共用块间换行拼接：字符数包含拼接换行，行数严格等于非空文本的 `text().lines().count()`，空文本为0；置信度只按各块原文本的字符数加权，不计额外分隔换行，无块或权重总和为0时为 `None`。真实后端用 `Instant` 计时并截断到整毫秒，满足 `total_ms + 1 >= detect_ms + recognize_ms`；测试桩可用默认零耗时。
 - `OcrWorker` 只保留最新待处理任务，旧任务结果会被丢弃。`Drop` 是非阻塞的，显式 `shutdown` 才会 join。
 - `OcrWorker::cancel(generation)` 仅取消匹配的排队/执行请求；`try_recv_event()` 返回带 generation 的 `OcrEvent`，过期进度与结果均丢弃。`Cancelled` 不覆盖已有文字、不写历史、不弹识别失败，旧 backend 的默认 `recognize_with` 仍委托 `recognize`。取消注册 guard 释放不等待已复制或正在执行的通知，不能把 `drop` 当作旧回调全部结束的屏障；每次 ONNX 推理使用独立终止选项，避免取消污染下一次请求。
 - `PaddleOcr::load(root, ModelSize, intra_threads)` 读取 PaddleX 模型目录内的 `inference.onnx` 和 `inference.yml`。
