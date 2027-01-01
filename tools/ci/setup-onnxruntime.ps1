@@ -1,4 +1,5 @@
 # Use the same Windows CPU runtime for hosted tests and the interactive desktop runner.
+# T10：版本与归档哈希须和 tools/package-runtime.ps1 的来源及文件哈希一起核对。
 $ErrorActionPreference = 'Stop'
 $name = 'onnxruntime-win-x64-1.31.0'
 $archive = Join-Path $env:RUNNER_TEMP "$name.zip"

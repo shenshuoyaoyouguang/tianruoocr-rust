@@ -20,6 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# T10：版本、来源与文件哈希须和 tools/ci/setup-onnxruntime.ps1 的归档哈希一起核对。
 $version = '1.31.0'
 $source = 'https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-win-x64-1.31.0.zip'
 $expected = @{
