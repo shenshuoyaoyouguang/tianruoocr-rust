@@ -84,6 +84,8 @@ TIANRUO_OCR_MODEL=small \
 cargo run --release -p tianruo-desktop
 ```
 
+Windows 桌面入口仅在非调试、非测试构建时启用 GUI 子系统：正常 `--release` 生成的 exe 直接打开时不额外弹出终端；不加 `--release` 的调试构建和测试程序保留终端输出。发行文件应核对 PE 子系统值为 `2`（Windows GUI），测试程序应为 `3`（Windows Console）；实际打开程序后的窗口表现仍需实机验收。
+
 `TIANRUO_OCR_MODEL` 支持 `tiny`、`small`、`medium`，默认 `small`。环境变量优先于已保存的模型设置。未指定模型目录时程序寻找 exe 旁的 `models/`。旧版检测参数可预览并应用到当前会话。
 
 外部 PaddleOCR evaluator 环境安装。

@@ -29,6 +29,8 @@ The desktop app accepts PNG/JPEG files by drag-and-drop, provides Windows screen
 TIANRUO_PADDLE_MODELS="$HOME/.paddlex/official_models" TIANRUO_OCR_MODEL=small cargo run --release -p tianruo-desktop
 ```
 
+Windows 的正常发行构建（`--release`）使用 GUI 子系统，直接打开 `tianruo-desktop.exe` 时不再额外弹出终端窗口。调试构建（不加 `--release`）和测试程序保留终端输出，便于排查问题。
+
 On Windows, the desktop, benchmark and tests require the x64 CPU ONNX Runtime (1.31 or newer). Set `ORT_DYLIB_PATH` to the full path of `onnxruntime.dll`, or place the DLL beside the executable. If it is missing or incompatible, replace it at that path and click **重试加载模型**. Both Windows workflows use [the same verified 1.31.0 download](tools/ci/setup-onnxruntime.ps1).
 
 所有目标的 `ort 2.0.0-rc.15` 都关闭默认功能，仅启用 `load-dynamic` 和 `api-31`，构建时不下载或链接 ONNX Runtime。2027-01-01 核查 crates.io 后，最新绑定仍未提供 `api-32`，因此 Windows 下载与打包继续固定 1.31.0；复查条件见 [HANDOFF #47](HANDOFF.md#依赖升级47)。
