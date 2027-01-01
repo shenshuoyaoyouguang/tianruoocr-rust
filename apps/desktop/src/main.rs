@@ -133,11 +133,15 @@ struct Desktop {
     editor_open: bool,
     search: editor::Search,
     settings: settings::Settings,
-    show_settings: bool,
+    layer: state::Layer,
+    settings_draft: settings::Settings,
+    settings_errors: Vec<settings::FieldError>,
+    #[cfg(test)]
+    settings_save_path: Option<PathBuf>,
+    settings_toast: widgets::ToastState,
     settings_status: Option<String>,
     legacy_path: String,
     legacy_preview: legacy_config::Preview,
-    show_legacy_import: bool,
     error: Option<String>,
 }
 
@@ -147,13 +151,7 @@ impl Desktop {
             capture_available,
             ..Default::default()
         };
-        match settings::Settings::load() {
-            Ok(settings) => app.settings = settings,
-            Err(error) => {
-                app.settings_status = Some(format!("读取设置失败：{error}"));
-                app.show_settings = true;
-            }
-        }
+        app.accept_settings_report(settings::Settings::load_report());
         #[cfg(windows)]
         {
             app.shell = shell::Shell::start();
@@ -238,6 +236,9 @@ impl Desktop {
     }
 
     fn start_capture(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.layer != state::Layer::None {
+            return;
+        }
         self.pending = None;
         self.decoding = None;
         match capture::Capture::start(ctx, frame) {
@@ -364,9 +365,7 @@ impl Desktop {
             Some(Action::Find) => self.search.open = !self.search.open,
             // INTEGRATION(T06B): 保留历史动作，改接抽屉视图状态。
             Some(Action::History) => self.show_history = !self.show_history,
-            // INTEGRATION(T07B): 合入模态后分别改接 open_settings / open_import。
-            Some(Action::Settings) => self.show_settings = !self.show_settings,
-            Some(Action::Import) => self.show_legacy_import = !self.show_legacy_import,
+            Some(Action::Settings) => self.open_settings(),
             Some(Action::RetryLoad) => {
                 self.load_engine(Engine::load);
                 ctx.request_repaint();
@@ -472,67 +471,148 @@ impl Desktop {
         }
     }
 
+    fn accept_settings_report(&mut self, report: std::io::Result<settings::SettingsLoad>) {
+        match report {
+            Ok(report) => {
+                self.settings = report.settings;
+                self.settings_status =
+                    (!report.warnings.is_empty()).then(|| report.warnings.join("\n"));
+            }
+            Err(error) => self.settings_status = Some(format!("读取设置失败：{error}")),
+        }
+    }
+
+    // INTEGRATION(T03B)：新操作栏沿用这两个入口，避免另建模态开关。
+    fn open_settings(&mut self) {
+        self.settings_draft = self.settings.clone();
+        self.settings_errors.clear();
+        self.layer.open(state::Layer::Settings);
+    }
+
+    fn open_import(&mut self) {
+        self.settings_draft = self.settings.clone();
+        self.settings_errors.clear();
+        self.layer.open(state::Layer::Import);
+    }
+
+    fn close_layer(&mut self) {
+        self.settings_draft = self.settings.clone();
+        self.settings_errors.clear();
+        // 关闭导入直接返回主界面，不恢复已丢弃的设置草稿。
+        self.layer.close();
+    }
+
+    fn save_settings(&mut self) {
+        self.settings_errors = self.settings_draft.validate().err().unwrap_or_default();
+        if !self.settings_errors.is_empty() {
+            self.settings_status = Some("请检查下方标出的设置项".into());
+            return;
+        }
+        #[cfg(test)]
+        let result = self
+            .settings_save_path
+            .as_deref()
+            .ok_or_else(|| std::io::Error::other("测试必须指定临时设置位置"))
+            .and_then(|path| self.settings_draft.save(path));
+        #[cfg(not(test))]
+        let result = self.settings_draft.save_default();
+        match result {
+            Ok(()) => {
+                self.settings = self.settings_draft.clone();
+                self.trim_history();
+                self.settings_status = Some("已保存，重启后生效".into());
+            }
+            Err(error) => self.settings_status = Some(format!("保存设置失败：{error}")),
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context) {
-        egui::Window::new("设置")
-            .open(&mut self.show_settings)
-            .vscroll(true)
-            .default_width(380.0)
-            .show(ctx, |ui| self.settings.ui(ui, &mut self.settings_status));
-        self.trim_history();
-        egui::Window::new("导入旧版 OCR2 参数")
-            .open(&mut self.show_legacy_import)
-            .vscroll(true)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                let path = ui
-                    .label("输入旧版 Data/my.Config 的路径。只读取 OCR2 检测参数，不修改源文件。");
-                if ui
-                    .text_edit_singleline(&mut self.legacy_path)
-                    .labelled_by(path.id)
-                    .changed()
-                {
-                    self.legacy_preview.clear();
+        use panels::{
+            legacy_modal::{self, LegacyModalAction},
+            settings_modal::{self, SettingsModalAction},
+        };
+        match self.layer {
+            state::Layer::Settings => {
+                let before = self.settings_draft.clone();
+                let action = settings_modal::show(
+                    ctx,
+                    &mut self.settings_draft,
+                    &self.settings,
+                    &self.settings_errors,
+                    self.settings_status.as_deref(),
+                );
+                if before != self.settings_draft {
+                    self.settings_status = None;
+                    self.settings_errors.clear();
                 }
-                if ui.button("读取并预览").clicked() {
-                    self.legacy_preview
-                        .request(PathBuf::from(&self.legacy_path));
+                match action {
+                    Some(SettingsModalAction::Cancel) => self.close_layer(),
+                    Some(SettingsModalAction::Save) => self.save_settings(),
+                    Some(SettingsModalAction::Reset) => {
+                        self.settings_draft = settings::Settings::default();
+                        self.settings_errors.clear();
+                        self.settings_status = None;
+                    }
+                    Some(SettingsModalAction::Import) => self.open_import(),
+                    Some(SettingsModalAction::Browse) => {
+                        match tianruo_windows_platform::pick_directory(None) {
+                            Ok(Some(path)) => {
+                                self.settings_draft.directory = path.to_string_lossy().into_owned();
+                                self.settings_status = None;
+                                self.settings_errors.clear();
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.settings_status = Some(error.to_string()),
+                        }
+                    }
+                    None => {}
                 }
+            }
+            state::Layer::Import => {
                 if self.legacy_preview.poll() {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
-                if let Some(config) = self.legacy_preview.config {
-                    if let (Some(original), Some(limit)) =
-                        (config.det_limit_side_len, config.detection_limit())
-                    {
-                        if original == limit {
-                            ui.label(format!("检测边长：{limit}"));
-                        } else {
-                            ui.label(format!("检测边长：旧版 {original}，已调整为上限 {limit}"));
+                let current = match &self.engine {
+                    EngineState::Ready(engine) => engine.options,
+                    _ => OcrOptions::default(),
+                };
+                match legacy_modal::show(ctx, &mut self.legacy_path, &self.legacy_preview, current)
+                {
+                    Some(LegacyModalAction::Cancel) => self.close_layer(),
+                    Some(LegacyModalAction::PathChanged) => self.legacy_preview.clear(),
+                    Some(LegacyModalAction::Read) => self
+                        .legacy_preview
+                        .request(PathBuf::from(&self.legacy_path)),
+                    Some(LegacyModalAction::Browse) => {
+                        match tianruo_windows_platform::pick_legacy_config_file(None) {
+                            Ok(Some(path)) => {
+                                self.legacy_path = path.to_string_lossy().into_owned();
+                                self.legacy_preview.clear();
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.legacy_preview.error = Some(error.to_string()),
                         }
                     }
-                    for (label, value) in [
-                        ("框分数阈值", config.det_box_score_threshold),
-                        ("二值化阈值", config.det_binary_threshold),
-                        ("扩张比例", config.det_unclip_ratio),
-                    ] {
-                        if let Some(value) = value {
-                            ui.label(format!("{label}：{value}"));
-                        }
-                    }
-                    if ui.button("应用到当前会话").clicked() {
-                        if let EngineState::Ready(engine) = &mut self.engine {
+                    Some(LegacyModalAction::Apply) => {
+                        if let (EngineState::Ready(engine), Some(config)) =
+                            (&mut self.engine, self.legacy_preview.config)
+                        {
                             engine.options = config.apply_to(engine.options);
-                            self.legacy_preview.status = Some("旧版参数已应用到当前会话");
-                            self.legacy_preview.config = None;
+                            self.legacy_preview.clear();
+                            self.close_layer();
+                            // INTEGRATION(T04B)：统一反馈后将此短提示并入共享提示槽。
+                            self.settings_toast.show("旧版参数已应用到当前会话");
                         } else {
                             self.legacy_preview.status = Some("OCR 引擎尚未就绪，无法应用参数");
                         }
                     }
+                    None => {}
                 }
-                if let Some(status) = self.legacy_preview.status {
-                    ui.label(status);
-                }
-            });
+            }
+            state::Layer::None => {}
+        }
+        self.settings_toast.paint(ctx);
+        self.trim_history();
         egui::Window::new("识别历史")
             .open(&mut self.show_history)
             .default_width(380.0)
@@ -668,8 +748,8 @@ mod tests {
     // instead of panicking. Accessibility labels still carry the real strings.
     fn harness_for(app: Desktop) -> Harness<'static, Desktop> {
         Harness::builder()
-            .allow_missing_glyphs()
             .with_theme(egui::Theme::Light)
+            .allow_missing_glyphs()
             .build_eframe(move |cc| {
                 theme::apply(&cc.egui_ctx);
                 app
@@ -835,13 +915,7 @@ mod tests {
                 }
                 harness.get_by_label("更多操作").click();
                 harness.run();
-                for label in [
-                    "复制全部",
-                    "合并复制",
-                    "合并断行",
-                    "查找替换",
-                    "导入旧版参数",
-                ] {
+                for label in ["复制全部", "合并复制", "合并断行", "查找替换"] {
                     harness.get_by_label(label);
                 }
                 harness.get_by_label("查找替换").click();
@@ -1018,21 +1092,39 @@ mod tests {
     }
 
     #[test]
-    fn panel_actions_open_history_settings_and_transitional_import() {
-        for label in ["历史", "设置", "导入旧版参数"] {
+    fn panel_actions_open_history_settings_and_settings_import() {
+        for label in ["历史", "设置"] {
             let mut harness = harness_for(Desktop::default());
             harness.set_size(egui::vec2(720.0, 520.0));
             harness.run();
-            if label == "导入旧版参数" {
-                assert!(harness.query_by_label(label).is_none());
-                harness.get_by_label("更多操作").click();
-                harness.run();
-            }
+            assert!(harness.query_by_label("导入旧版参数").is_none());
+            assert!(
+                harness
+                    .query_by_label("从旧版天若 OCR 导入检测参数…")
+                    .is_none()
+            );
             harness.get_by_label(label).click();
             harness.run();
             assert_eq!(harness.state().show_history, label == "历史");
-            assert_eq!(harness.state().show_settings, label == "设置");
-            assert_eq!(harness.state().show_legacy_import, label == "导入旧版参数");
+            assert_eq!(
+                harness.state().layer,
+                if label == "设置" {
+                    state::Layer::Settings
+                } else {
+                    state::Layer::None
+                }
+            );
+            if label == "设置" {
+                harness
+                    .get_by_label("从旧版天若 OCR 导入检测参数…")
+                    .scroll_to_me();
+                harness.run();
+                harness.get_by_label("从旧版天若 OCR 导入检测参数…").click();
+                harness.run();
+                assert_eq!(harness.state().layer, state::Layer::Import);
+                harness.get_by_label("导入旧版 OCR2 参数");
+                assert!(harness.query_by_label("识别引擎").is_none());
+            }
         }
     }
 
@@ -1484,26 +1576,47 @@ mod tests {
     fn lowering_history_limit_keeps_newest_entries_before_next_result() {
         let mut app = Desktop {
             history: ["一", "二", "三", "四"].map(String::from).into(),
-            show_settings: true,
+            layer: state::Layer::Settings,
             ..Default::default()
         };
         app.settings.history_limit = 2;
         let ctx = egui::Context::default();
+        theme::apply(&ctx);
         ctx.run_ui(Default::default(), |_| app.windows(&ctx))
             .textures_delta
             .clear();
         assert_eq!(app.history, ["三", "四"]);
     }
 
+    struct ModalFile(PathBuf);
+    impl ModalFile {
+        fn new(kind: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            Self(env::temp_dir().join(format!(
+                "tianruo-modal-{kind}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )))
+        }
+    }
+    impl Drop for ModalFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     #[test]
     fn settings_and_import_paths_are_named_and_actions_scroll_into_view() {
         for legacy in [false, true] {
             let mut app = Desktop {
-                show_settings: !legacy,
-                show_legacy_import: legacy,
                 settings_status: Some("已保存设置".into()),
                 ..Default::default()
             };
+            if legacy {
+                app.open_import();
+            } else {
+                app.open_settings();
+            }
             app.legacy_preview.config = Some(legacy_config::LegacyConfig {
                 det_limit_side_len: Some(0),
                 det_box_score_threshold: Some(0.65),
@@ -1528,37 +1641,635 @@ mod tests {
             };
             harness.get_by_label(action).scroll_to_me();
             harness.run();
-            assert!(harness.get_by_label(action).rect().bottom() <= 200.);
+            assert!(
+                harness.get_by_label(action).rect().bottom() <= 200.,
+                "legacy={legacy}, 按钮矩形：{:?}",
+                harness.get_by_label(action).rect()
+            );
         }
     }
 
     #[test]
     fn settings_and_legacy_windows_show_only_their_own_status() {
+        for settings_open in [true, false] {
+            let mut app = Desktop {
+                settings_status: Some("已保存设置".into()),
+                ..Default::default()
+            };
+            app.legacy_preview.status = Some("正在读取旧版配置…");
+            if settings_open {
+                app.open_settings();
+            } else {
+                app.open_import();
+            }
+            let harness = harness_for(app);
+            assert_eq!(
+                harness.query_by_label("已保存设置").is_some(),
+                settings_open
+            );
+            assert_eq!(
+                harness.query_by_label("正在读取旧版配置…").is_some(),
+                !settings_open
+            );
+        }
+    }
+
+    #[test]
+    fn settings_modal_opens_with_groups_and_restart_markers() {
+        let mut harness = harness_for(Desktop::default());
+        harness.get_by_label("设置").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Settings);
+        for label in ["识别引擎", "输出", "数据", "高级"] {
+            harness.get_by_label(label);
+        }
+        assert_eq!(harness.get_all_by_label("需重启").count(), 3);
+        harness.get_by_role(egui::accesskit::Role::TextInput);
+        harness.get_by_label("速度与准确率均衡，推荐日常使用。");
+        harness.get_by_label("模型档位 轻量 tiny").click();
+        harness.run();
+        harness.get_by_label("体积更小，适合快速识别。");
+        harness.get_by_label("有未保存的修改");
+    }
+
+    #[test]
+    fn settings_cancel_discards_draft_and_save_persists() {
+        let file = ModalFile::new("save");
         let mut app = Desktop {
-            settings_status: Some("已保存设置".into()),
+            settings_save_path: Some(file.0.clone()),
+            history: ["一", "二", "三", "四"].map(String::from).into(),
             ..Default::default()
         };
-        app.legacy_preview.status = Some("正在读取旧版配置…");
-        for settings_open in [true, false] {
-            app.show_settings = settings_open;
-            app.show_legacy_import = !settings_open;
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            // egui sizes each new window in an invisible first frame.
-            ctx.run_ui(Default::default(), |_| app.windows(&ctx))
-                .textures_delta
-                .clear();
-            let mut output = ctx.run_ui(Default::default(), |_| app.windows(&ctx));
-            output.textures_delta.clear();
-            let tree = output.platform_output.accesskit_update.unwrap();
-            let displayed = |status| {
-                tree.nodes
-                    .iter()
-                    .any(|(_, node)| node.value() == Some(status))
-            };
-            assert_eq!(displayed("已保存设置"), settings_open);
-            assert_eq!(displayed("正在读取旧版配置…"), !settings_open);
+        app.open_settings();
+        let mut harness = harness_for(app);
+        harness.get_by_label("模型档位 轻量 tiny").click();
+        harness.get_by_label("识别成功后自动复制").click();
+        harness.run();
+        harness.state_mut().settings_draft.history_limit = 1;
+        harness.get_by_label("取消").click();
+        harness.run();
+        assert!(!file.0.exists());
+        assert_eq!(harness.state().settings.model, ModelSize::Small);
+        assert!(!harness.state().settings.auto_copy);
+        assert_eq!(harness.state().history.len(), 4);
+        harness.state_mut().open_settings();
+        harness.run();
+        assert_eq!(harness.state().settings_draft, harness.state().settings);
+        harness.get_by_label("模型档位 轻量 tiny").click();
+        harness.run();
+        harness.state_mut().settings_draft.history_limit = 2;
+        harness.get_by_label("保存设置").click();
+        harness.run();
+        harness.get_by_label("已保存，重启后生效");
+        assert_eq!(harness.state().settings.model, ModelSize::Tiny);
+        assert_eq!(harness.state().history, ["三", "四"]);
+        assert!(
+            matches!(harness.state().engine, EngineState::Failed),
+            "保存不自动加载模型"
+        );
+        assert!(
+            std::fs::read_to_string(&file.0)
+                .unwrap()
+                .contains("model=tiny")
+        );
+        assert!(
+            !harness
+                .state()
+                .settings_draft
+                .dirty(&harness.state().settings)
+        );
+    }
+
+    #[test]
+    fn settings_reset_is_draft_only_and_invalid_save_keeps_file_and_layer() {
+        let file = ModalFile::new("invalid");
+        let mut app = Desktop {
+            settings_save_path: Some(file.0.clone()),
+            ..Default::default()
+        };
+        app.settings.auto_copy = true;
+        app.settings.save(&file.0).unwrap();
+        let before = std::fs::read(&file.0).unwrap();
+        app.open_settings();
+        let mut harness = harness_for(app);
+        harness.get_by_label("恢复默认").click();
+        harness.run();
+        assert!(!harness.state().settings_draft.auto_copy);
+        assert!(harness.state().settings.auto_copy);
+        assert_eq!(std::fs::read(&file.0).unwrap(), before);
+        harness.state_mut().settings_draft.directory = "bad\nmodel".into();
+        harness.get_by_label("保存设置").click();
+        harness.run();
+        harness.get_by_label("模型目录不能包含换行");
+        assert_eq!(harness.state().layer, state::Layer::Settings);
+        assert_eq!(std::fs::read(&file.0).unwrap(), before);
+        harness.state_mut().settings_draft.history_limit = 0;
+        harness.state_mut().save_settings();
+        assert!(
+            harness
+                .state()
+                .settings_errors
+                .iter()
+                .any(|error| error.field == "history_limit")
+        );
+    }
+
+    #[test]
+    fn settings_and_import_are_mutually_exclusive_and_backdrop_does_not_close() {
+        let mut app = Desktop::default();
+        app.open_settings();
+        let mut harness = harness_for(app);
+        harness.event(egui::Event::PointerMoved(egui::pos2(2., 2.)));
+        harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(2., 2.),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        harness.event(egui::Event::PointerButton {
+            pos: egui::pos2(2., 2.),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Settings);
+        harness
+            .get_by_label("从旧版天若 OCR 导入检测参数…")
+            .scroll_to_me();
+        harness.run();
+        harness.get_by_label("从旧版天若 OCR 导入检测参数…").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Import);
+        assert!(harness.query_by_label("识别引擎").is_none());
+        harness.get_by_label("导入旧版 OCR2 参数");
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::None);
+        assert!(harness.query_by_label("导入旧版 OCR2 参数").is_none());
+        harness.state_mut().open_import();
+        harness.run();
+        harness.state_mut().open_settings();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Settings);
+        assert!(harness.query_by_label("导入旧版 OCR2 参数").is_none());
+        harness.get_by_label("关闭").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::None);
+    }
+
+    #[test]
+    fn legacy_import_preview_shows_diff_card_and_applies() {
+        let file = ModalFile::new("legacy");
+        let xml = r#"<configuration><OCR2><add key='maxSideLen' value='0'/><add key='boxScoreThresh' value='0.65'/><add key='boxThresh' value='0.3'/><add key='unClipRatio' value='1.5'/></OCR2></configuration>"#;
+        std::fs::write(&file.0, xml).unwrap();
+        let mut app = Desktop::from_engine(false, Ok(stub_engine(|_| unreachable!())));
+        app.open_import();
+        app.legacy_path = file.0.to_string_lossy().into_owned();
+        let mut harness = harness_for(app);
+        assert!(
+            harness
+                .get_by_label("应用到当前会话")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("读取并预览").click();
+        for _ in 0..200 {
+            harness.run();
+            if harness.state().legacy_preview.config.is_some() {
+                break;
+            }
+            thread::yield_now();
         }
+        harness.get_by_label("已解析 4 项检测参数");
+        harness.get_by_label("检测边长：旧版 0，已调整为上限 4000");
+        for key in ["maxSideLen", "boxScoreThresh", "boxThresh", "unClipRatio"] {
+            harness.get_by_label(key);
+        }
+        harness.get_by_label("应用到当前会话").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::None);
+        let EngineState::Ready(engine) = &harness.state().engine else {
+            panic!("引擎应就绪");
+        };
+        assert_eq!(engine.options.det_limit_side_len, 4000);
+        assert_eq!(engine.options.det_box_score_threshold, 0.65);
+        assert_eq!(std::fs::read_to_string(&file.0).unwrap(), xml);
+        assert_eq!(harness.state().settings, settings::Settings::default());
+        harness.get_by_label("旧版参数已应用到当前会话");
+    }
+
+    #[test]
+    fn legacy_import_error_is_specific_and_application_remains_disabled() {
+        let missing = ModalFile::new("missing");
+        let mut app = Desktop::default();
+        app.open_import();
+        app.legacy_path = missing.0.to_string_lossy().into_owned();
+        let mut harness = harness_for(app);
+        harness.get_by_label("读取并预览").click();
+        for _ in 0..200 {
+            harness.run();
+            if harness.state().legacy_preview.error.is_some() {
+                break;
+            }
+            thread::yield_now();
+        }
+        let error = harness
+            .state()
+            .legacy_preview
+            .error
+            .as_deref()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("配置") || error.contains("文件"));
+        harness.get_by_label(&error);
+        assert!(
+            harness
+                .get_by_label("应用到当前会话")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness.get_by_label("应用到当前会话").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Import);
+        assert!(harness.state().legacy_preview.config.is_none());
+    }
+
+    #[test]
+    fn settings_modal_respects_window_breakpoint_and_narrow_footer_bounds() {
+        for (size, compact) in [
+            (egui::vec2(720., 520.), false),
+            (egui::vec2(420., 360.), true),
+        ] {
+            let mut app = Desktop::default();
+            app.open_settings();
+            let mut harness = harness_for(app);
+            harness.set_size(size);
+            harness.run();
+            let outer = harness
+                .ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("settings_modal")))
+                .unwrap();
+            let expected_width = theme::MODAL_WIDTH.min(size.x - theme::SPACE_6);
+            assert!(
+                (outer.width() - expected_width).abs() <= 0.5,
+                "外框宽度：{outer:?}"
+            );
+            assert!(outer.left() >= theme::SPACE_3 && outer.right() <= size.x - theme::SPACE_3);
+            let input = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
+            let label = harness
+                .get_all_by_label("模型目录")
+                .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Label)
+                .unwrap()
+                .rect();
+            if compact {
+                assert!(label.bottom() <= input.top());
+            } else {
+                assert!(input.left() >= label.left() + 108.);
+            }
+            for text in ["保存设置", "取消", "恢复默认"] {
+                let rect = harness.get_by_label(text).rect();
+                assert!(
+                    rect.left() >= 0. && rect.right() <= size.x && rect.bottom() <= size.y,
+                    "{text}: {rect:?}"
+                );
+            }
+            let close = harness.get_by_label("关闭").rect();
+            let save = harness.get_by_label("保存设置").rect();
+            harness
+                .get_by_label("从旧版天若 OCR 导入检测参数…")
+                .scroll_to_me();
+            harness.run();
+            assert_eq!(harness.get_by_label("关闭").rect(), close);
+            assert_eq!(harness.get_by_label("保存设置").rect(), save);
+            harness.state_mut().open_import();
+            harness.run();
+            let legacy_outer = harness
+                .ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("legacy_modal")))
+                .unwrap();
+            assert!(
+                (legacy_outer.width() - expected_width).abs() <= 0.5,
+                "导入外框：{legacy_outer:?}"
+            );
+            assert!(
+                legacy_outer.left() >= theme::SPACE_3
+                    && legacy_outer.right() <= size.x - theme::SPACE_3
+            );
+            let apply = harness.get_by_label("应用到当前会话").rect();
+            let close = harness.get_by_label("关闭").rect();
+            harness.state_mut().legacy_preview.config = Some(legacy_config::LegacyConfig {
+                det_limit_side_len: Some(0),
+                ..Default::default()
+            });
+            harness.run();
+            harness
+                .get_by_label("检测边长：旧版 0，已调整为上限 4000")
+                .scroll_to_me();
+            harness.run();
+            assert_eq!(harness.get_by_label("关闭").rect(), close);
+            assert_eq!(harness.get_by_label("应用到当前会话").rect(), apply);
+            assert!(apply.left() >= 0. && apply.right() <= size.x && apply.bottom() <= size.y);
+        }
+    }
+
+    #[test]
+    fn settings_save_feedback_stays_visible_at_scrolled_narrow_footer() {
+        for fails in [false, true] {
+            let file = ModalFile::new("footer-save");
+            if fails {
+                std::fs::write(&file.0, b"block").unwrap();
+            }
+            let target = if fails {
+                file.0.join("settings.ini")
+            } else {
+                file.0.clone()
+            };
+            let mut app = Desktop {
+                settings_save_path: Some(target.clone()),
+                ..Default::default()
+            };
+            app.open_settings();
+            app.settings_draft.auto_copy = true;
+            let mut harness = harness_for(app);
+            let size = egui::vec2(420., 360.);
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            harness.set_size(size);
+            harness.run();
+            harness
+                .get_by_label("从旧版天若 OCR 导入检测参数…")
+                .scroll_to_me();
+            harness.run();
+            let save_before = harness.get_by_label("保存设置").rect();
+            let advanced = harness.get_by_label("从旧版天若 OCR 导入检测参数…").rect();
+            assert!(
+                viewport.contains_rect(advanced),
+                "正文已滚到底：{advanced:?}"
+            );
+            harness.get_by_label("保存设置").click();
+            harness.run();
+            let message = if fails {
+                assert!(!target.exists());
+                assert!(!harness.state().settings.auto_copy);
+                let status = harness.state_mut().settings_status.as_mut().unwrap();
+                assert!(status.starts_with("保存设置失败："));
+                // 长错误继续留在正文，不能改变底栏的高度或按钮位置。
+                status.push_str(&"详细写入错误。".repeat(200));
+                harness.run();
+                "保存失败，请查看上方原因"
+            } else {
+                assert!(harness.state().settings.auto_copy);
+                assert!(
+                    std::fs::read_to_string(&target)
+                        .unwrap()
+                        .contains("auto_copy=true")
+                );
+                "已保存，重启后生效"
+            };
+            let feedback = harness
+                .query_by_label(message)
+                .unwrap_or_else(|| panic!("固定底栏缺少保存回执：{message}"))
+                .rect();
+            assert!(
+                viewport.contains_rect(feedback),
+                "fails={fails}，反馈：{feedback:?}"
+            );
+            for label in ["保存设置", "取消", "恢复默认"] {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    viewport.contains_rect(rect),
+                    "fails={fails}，{label}：{rect:?}"
+                );
+                assert!(feedback.bottom() <= rect.top(), "反馈与按钮不能重叠");
+            }
+            assert_eq!(harness.get_by_label("保存设置").rect(), save_before);
+            assert_eq!(harness.state().layer, state::Layer::Settings);
+            println!(
+                "fails={fails}; viewport={viewport:?}; feedback={feedback:?}; save={save_before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_preview_read_is_disabled_for_empty_or_whitespace_path() {
+        let mut app = Desktop::default();
+        app.open_import();
+        let mut harness = harness_for(app);
+        for path in ["", "   "] {
+            harness
+                .get_by_role(egui::accesskit::Role::TextInput)
+                .set_text_value_accesskit(path);
+            harness.run();
+            assert!(
+                harness
+                    .get_by_label("读取并预览")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            harness.get_by_label("读取并预览").click();
+            harness.run();
+            assert!(harness.state().legacy_preview.status.is_none());
+            assert!(harness.state().legacy_preview.error.is_none());
+        }
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .set_text_value_accesskit("my.Config");
+        harness.run();
+        assert!(
+            !harness
+                .get_by_label("读取并预览")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn settings_warnings_are_retained_without_forcing_modal_and_capture_is_blocked() {
+        let mut app = Desktop::default();
+        app.accept_settings_report(Ok(settings::SettingsLoad {
+            warnings: vec!["设置回退警告".into()],
+            ..Default::default()
+        }));
+        assert_eq!(app.layer, state::Layer::None);
+        app.open_settings();
+        let harness = harness_for(app);
+        harness.get_by_label("设置回退警告");
+        let mut failed = Desktop::default();
+        failed.accept_settings_report(Err(std::io::Error::other("设置无法读取")));
+        assert_eq!(failed.layer, state::Layer::None);
+        failed.open_settings();
+        harness_for(failed).get_by_label("读取设置失败：设置无法读取");
+        let mut app = Desktop {
+            text: "保留文字".into(),
+            pending: Some(Generation(7)),
+            ..Default::default()
+        };
+        app.open_settings();
+        app.start_capture(&egui::Context::default(), &eframe::Frame::_new_kittest());
+        assert_eq!(app.pending, Some(Generation(7)));
+        assert_eq!(app.text, "保留文字");
+        assert!(matches!(app.capture, capture::Capture::Idle));
+    }
+
+    #[test]
+    fn settings_keyboard_stays_in_modal_and_directory_enter_saves() {
+        let file = ModalFile::new("keyboard");
+        let mut app = Desktop {
+            settings_save_path: Some(file.0.clone()),
+            ..Default::default()
+        };
+        app.open_settings();
+        let mut harness = harness_for(app);
+        harness.get_by_label("模型档位 轻量 tiny").click();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(!file.0.exists(), "分段选项的回车不能同时保存");
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            for _ in 0..20 {
+                harness.key_press_modifiers(modifiers, egui::Key::Tab);
+                harness.run();
+                for label in ["复制全部", "合并复制", "历史", "设置", "查找替换"] {
+                    let nodes: Vec<_> = harness.get_all_by_label(label).collect();
+                    assert!(!nodes.is_empty(), "背景操作仍应存在：{label}");
+                    for node in nodes {
+                        assert!(!node.is_focused(), "焦点不能落到背景：{label}");
+                    }
+                }
+            }
+        }
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .click();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(file.0.is_file());
+        harness.get_by_label("已保存，重启后生效");
+    }
+
+    #[test]
+    fn settings_escape_discards_changes_and_save_failure_does_not_apply() {
+        let parent = ModalFile::new("blocked-parent");
+        std::fs::write(&parent.0, b"block").unwrap();
+        let mut app = Desktop {
+            settings_save_path: Some(parent.0.join("settings.ini")),
+            ..Default::default()
+        };
+        app.open_settings();
+        let mut harness = harness_for(app);
+        harness.get_by_label("模型档位 轻量 tiny").click();
+        harness.run();
+        harness.get_by_label("保存设置").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Settings);
+        assert_eq!(harness.state().settings.model, ModelSize::Small);
+        assert!(
+            harness
+                .state()
+                .settings_status
+                .as_deref()
+                .unwrap()
+                .starts_with("保存设置失败：")
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::None);
+        assert_eq!(harness.state().settings_draft, harness.state().settings);
+    }
+
+    #[test]
+    fn legacy_path_edit_discards_preview_before_apply_and_enter_needs_preview() {
+        let mut app = Desktop::from_engine(false, Ok(stub_engine(|_| unreachable!())));
+        app.open_import();
+        app.legacy_path = "old.Config".into();
+        app.legacy_preview.config = Some(legacy_config::LegacyConfig {
+            det_limit_side_len: Some(0),
+            ..Default::default()
+        });
+        let mut harness = harness_for(app);
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .set_text_value_accesskit("changed.Config");
+        harness.get_by_label("应用到当前会话").click();
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Import);
+        assert!(harness.state().legacy_preview.config.is_none());
+        let EngineState::Ready(engine) = &harness.state().engine else {
+            panic!("引擎应就绪");
+        };
+        assert_eq!(engine.options, OcrOptions::default());
+        assert!(
+            harness
+                .get_by_label("应用到当前会话")
+                .accesskit_node()
+                .is_disabled()
+        );
+        harness
+            .get_by_role(egui::accesskit::Role::TextInput)
+            .click();
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().layer, state::Layer::Import);
+    }
+
+    #[test]
+    fn modal_browse_actions_are_emitted_without_opening_native_dialogs() {
+        use panels::{legacy_modal, settings_modal};
+        let mut settings = Harness::builder()
+            .with_theme(egui::Theme::Light)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui,
+                 state: &mut (
+                    settings::Settings,
+                    Option<settings_modal::SettingsModalAction>,
+                )| {
+                    theme::apply(ui.ctx());
+                    if let Some(action) = settings_modal::show(
+                        ui.ctx(),
+                        &mut state.0,
+                        &settings::Settings::default(),
+                        &[],
+                        None,
+                    ) {
+                        state.1 = Some(action);
+                    }
+                },
+                (settings::Settings::default(), None),
+            );
+        settings.get_by_label("浏览…").click();
+        settings.run();
+        assert_eq!(
+            settings.state().1,
+            Some(settings_modal::SettingsModalAction::Browse)
+        );
+        let mut legacy = Harness::builder()
+            .with_theme(egui::Theme::Light)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui,
+                 state: &mut (
+                    String,
+                    legacy_config::Preview,
+                    Option<legacy_modal::LegacyModalAction>,
+                )| {
+                    theme::apply(ui.ctx());
+                    if let Some(action) =
+                        legacy_modal::show(ui.ctx(), &mut state.0, &state.1, OcrOptions::default())
+                    {
+                        state.2 = Some(action);
+                    }
+                },
+                (String::new(), legacy_config::Preview::default(), None),
+            );
+        legacy.get_by_label("浏览…").click();
+        legacy.run();
+        assert_eq!(
+            legacy.state().2,
+            Some(legacy_modal::LegacyModalAction::Browse)
+        );
     }
 
     #[test]

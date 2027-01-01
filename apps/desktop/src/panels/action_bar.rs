@@ -32,7 +32,6 @@ pub enum Action {
     Find,
     History,
     Settings,
-    Import,
     RetryLoad,
 }
 
@@ -110,10 +109,6 @@ pub fn action_bar(
                     if breakpoint != Breakpoint::Wide {
                         result_actions(ui, has_text, breakpoint != Breakpoint::Narrow, &mut action);
                     }
-                    // INTEGRATION(T07B): 合入设置模态后把此过渡入口移到设置高级区。
-                    if ghost_button(ui, "导入旧版参数").clicked() {
-                        action = Some(Action::Import);
-                    }
                     if action.is_some() {
                         ui.close();
                     }
@@ -143,7 +138,6 @@ fn panel_actions(ui: &mut Ui, action: &mut Option<Action>) {
     if icon_button(ui, "◷", "历史").clicked() {
         *action = Some(Action::History);
     }
-    // INTEGRATION(T07B): Desktop 将设置动作改接 open_settings。
     if icon_button(ui, "⚙", "设置").clicked() {
         *action = Some(Action::Settings);
     }
