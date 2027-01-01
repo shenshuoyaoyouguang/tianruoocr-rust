@@ -5,6 +5,10 @@ mod worker;
 
 pub use image::{ImageInput, PixelFormat};
 use std::fmt;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 pub use worker::{OcrCompletion, OcrWorker, WorkerClosed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,15 +140,139 @@ pub enum OcrStage {
     Worker,
 }
 
+/// 同一请求的阶段事件；识别框编号从 1 开始，total 为检测框总数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OcrEvent {
+    Stage(OcrStage),
+    Detecting,
+    Recognizing { index: usize, total: usize },
+}
+
+type CancelCallback = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct CancellationState {
+    cancelled: AtomicBool,
+    callbacks: Mutex<Vec<CancelCallback>>,
+}
+
+/// 可跨线程共享的一次性取消信号；每个请求必须使用独立实例。
+#[derive(Clone, Default)]
+pub struct OcrCancellation(Arc<CancellationState>);
+
+impl OcrCancellation {
+    /// 标记取消并通知仍注册的运行操作；回调在内部锁释放后调用。
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        let callbacks = self
+            .0
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for callback in callbacks {
+            callback();
+        }
+    }
+
+    /// 读取取消信号。
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// 注册的运行操作，释放时注销后续取消通知。
+///
+/// 释放不等待取消方已复制或正在执行的回调；这些回调仍可完成旧通知。
+/// `drop` 不构成回调完成屏障，不能用它判断所有旧回调已经结束。
+pub struct OcrCancellationGuard<'a> {
+    cancellation: &'a OcrCancellation,
+    callback: CancelCallback,
+}
+
+impl Drop for OcrCancellationGuard<'_> {
+    fn drop(&mut self) {
+        self.cancellation
+            .0
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|callback| !Arc::ptr_eq(callback, &self.callback));
+    }
+}
+
+/// 后端的一次请求控制；进度回调同步执行，不应阻塞。
+pub struct OcrControl<'a> {
+    cancellation: &'a OcrCancellation,
+    report: &'a (dyn Fn(OcrEvent) + Sync),
+}
+
+impl<'a> OcrControl<'a> {
+    /// 将请求取消信号和事件接收方绑定。
+    pub fn new(cancellation: &'a OcrCancellation, report: &'a (dyn Fn(OcrEvent) + Sync)) -> Self {
+        Self {
+            cancellation,
+            report,
+        }
+    }
+    /// 是否已请求取消。
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+    /// 在阶段边界检查取消，禁止返回半成品结果。
+    pub fn check_cancelled(&self) -> Result<(), OcrError> {
+        if self.is_cancelled() {
+            Err(OcrError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+    /// 已取消的请求不再产生进度。
+    pub fn report(&self, event: OcrEvent) {
+        if !self.is_cancelled() {
+            (self.report)(event);
+        }
+    }
+    /// 为运行中的操作注册终止通知；解决取消与注册同时发生的竞争。
+    pub fn on_cancel(
+        &self,
+        callback: impl Fn() + Send + Sync + 'static,
+    ) -> OcrCancellationGuard<'_> {
+        let callback: CancelCallback = Arc::new(callback);
+        self.cancellation
+            .0
+            .callbacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::clone(&callback));
+        if self.is_cancelled() {
+            callback();
+        }
+        OcrCancellationGuard {
+            cancellation: self.cancellation,
+            callback,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum OcrError {
+    /// 用户取消或被较新的请求取代，不应作为识别失败展示。
+    Cancelled,
     InvalidImage(&'static str),
     InvalidOptions(&'static str),
     Backend(String),
-    Stage { stage: OcrStage, message: String },
+    Stage {
+        stage: OcrStage,
+        message: String,
+    },
 }
 
 impl OcrError {
+    /// 取消不会覆盖已有文本，也不应写入历史。
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled)
+    }
     pub fn at(stage: OcrStage, error: impl fmt::Display) -> Self {
         Self::Stage {
             stage,
@@ -156,6 +284,7 @@ impl OcrError {
 impl fmt::Display for OcrError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => f.write_str("OCR 已取消"),
             Self::InvalidImage(reason) => write!(f, "invalid OCR image: {reason}"),
             Self::InvalidOptions(reason) => write!(f, "invalid OCR options: {reason}"),
             Self::Backend(message) => f.write_str(message),
@@ -169,11 +298,117 @@ impl std::error::Error for OcrError {}
 pub trait OcrBackend: Send {
     /// Echo the request generation so callers can discard superseded results.
     fn recognize(&mut self, request: &OcrRequest) -> Result<OcrResult, OcrError>;
+
+    /// 兼容仅实现 recognize 的后端；可取消后端应覆写并使用 control。
+    fn recognize_with(
+        &mut self,
+        request: &OcrRequest,
+        control: &OcrControl<'_>,
+    ) -> Result<OcrResult, OcrError> {
+        let _ = control;
+        self.recognize(request)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_registration_race_delivers_without_holding_callback_lock() {
+        use std::sync::{Barrier, atomic::AtomicUsize};
+        fn assert_callback_lock_available(cancellation: &OcrCancellation) {
+            let (acquired, observed) = std::sync::mpsc::channel();
+            let cancellation = cancellation.clone();
+            let waiter = std::thread::spawn(move || {
+                let _lock = cancellation.0.callbacks.lock().unwrap();
+                let _ = acquired.send(());
+            });
+            // 允许另一注册线程短暂持锁，同时仍能发现回调自身持锁造成的死锁。
+            assert_eq!(
+                observed.recv_timeout(std::time::Duration::from_secs(2)),
+                Ok(())
+            );
+            waiter.join().unwrap();
+        }
+        // 先确保回调已经注册，再取消，确定性覆盖取消方直接执行回调的路径。
+        let cancellation = OcrCancellation::default();
+        let control = OcrControl::new(&cancellation, &|_| {});
+        let check_lock = cancellation.clone();
+        let registration = control.on_cancel(move || assert_callback_lock_available(&check_lock));
+        cancellation.cancel();
+        drop(registration);
+        for _ in 0..64 {
+            let cancellation = OcrCancellation::default();
+            let barrier = Arc::new(Barrier::new(2));
+            let cancel = cancellation.clone();
+            let ready = Arc::clone(&barrier);
+            let thread = std::thread::spawn(move || {
+                ready.wait();
+                cancel.cancel();
+            });
+            let count = Arc::new(AtomicUsize::new(0));
+            let calls = Arc::clone(&count);
+            let check_lock = cancellation.clone();
+            let control = OcrControl::new(&cancellation, &|_| {});
+            barrier.wait();
+            let guard = control.on_cancel(move || {
+                assert_callback_lock_available(&check_lock);
+                calls.fetch_add(1, Ordering::SeqCst);
+            });
+            thread.join().unwrap();
+            assert!(count.load(Ordering::SeqCst) >= 1);
+            drop(guard);
+            let previous = count.load(Ordering::SeqCst);
+            cancellation.cancel();
+            assert_eq!(count.load(Ordering::SeqCst), previous);
+        }
+    }
+
+    #[test]
+    fn dropped_registration_does_not_notify_finished_run() {
+        use std::sync::atomic::AtomicUsize;
+        let cancellation = OcrCancellation::default();
+        let control = OcrControl::new(&cancellation, &|_| {});
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        drop(control.on_cancel(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        cancellation.cancel();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(control.check_cancelled(), Err(OcrError::Cancelled));
+        assert!(OcrError::Cancelled.is_cancelled());
+        assert_eq!(OcrError::Cancelled.to_string(), "OCR 已取消");
+    }
+
+    #[test]
+    fn registration_can_be_dropped_while_termination_callback_is_running() {
+        use std::{sync::mpsc, time::Duration};
+        let cancellation = OcrCancellation::default();
+        let control = OcrControl::new(&cancellation, &|_| {});
+        let (started, entered) = mpsc::channel();
+        let (release, receive) = mpsc::channel();
+        let receive = Mutex::new(receive);
+        let registration = control.on_cancel(move || {
+            started.send(()).unwrap();
+            receive
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+        });
+        let cancel = cancellation.clone();
+        let thread = std::thread::spawn(move || cancel.cancel());
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(registration);
+        assert!(cancellation.0.callbacks.lock().unwrap().is_empty());
+        release.send(()).unwrap();
+        thread.join().unwrap();
+        // 新请求使用独立信号，旧回调即使刚刚执行完也不能取消它。
+        let next = OcrCancellation::default();
+        assert!(!next.is_cancelled());
+    }
 
     #[test]
     fn joins_wrapped_words_and_preserves_paragraphs() {

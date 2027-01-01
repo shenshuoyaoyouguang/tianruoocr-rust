@@ -1,5 +1,7 @@
-use std::{env, error::Error, ffi::OsString, fmt::Write, fs, path::Path, time::Instant};
-use tianruo_core::{Generation, OcrBackend, OcrRequest};
+use std::{
+    env, error::Error, ffi::OsString, fmt::Write, fs, path::Path, sync::Mutex, time::Instant,
+};
+use tianruo_core::{Generation, OcrBackend, OcrCancellation, OcrControl, OcrEvent, OcrRequest};
 use tianruo_evaluator::latency_stats;
 use tianruo_paddle_ocr::{ModelSize, PaddleOcr, read_image};
 
@@ -60,7 +62,7 @@ fn cpu_name() -> String {
 }
 
 const USAGE: &str =
-    "usage: benchmark MODEL_ROOT IMAGE [IMAGE ...] tiny|small|medium [WARMUP] [RUNS]";
+    "usage: benchmark MODEL_ROOT IMAGE [IMAGE ...] tiny|small|medium [WARMUP] [RUNS] [THREADS]";
 
 struct Args<'a> {
     root: &'a Path,
@@ -68,6 +70,7 @@ struct Args<'a> {
     size: ModelSize,
     warmup: usize,
     runs: usize,
+    threads: usize,
 }
 
 fn parse_args(args: &[OsString]) -> Result<Args<'_>, Box<dyn Error>> {
@@ -95,6 +98,11 @@ fn parse_args(args: &[OsString]) -> Result<Args<'_>, Box<dyn Error>> {
         .map(|x| x.to_string_lossy().parse())
         .transpose()?
         .unwrap_or(7);
+    let threads = counts
+        .next()
+        .map(|x| x.to_string_lossy().parse())
+        .transpose()?
+        .unwrap_or(2);
     if images.is_empty() || counts.next().is_some() || runs == 0 {
         return Err(USAGE.into());
     }
@@ -104,6 +112,7 @@ fn parse_args(args: &[OsString]) -> Result<Args<'_>, Box<dyn Error>> {
         size,
         warmup,
         runs,
+        threads,
     })
 }
 
@@ -127,11 +136,32 @@ fn benchmark_image(
         engine.recognize(&request)?;
     }
     let mut samples = Vec::with_capacity(runs);
+    let mut detect_ms = 0.;
+    let mut recognize_ms = 0.;
     for _ in 0..runs {
         let started = Instant::now();
-        result = engine.recognize(&request)?;
-        samples.push(started.elapsed().as_secs_f64() * 1000.);
+        let recognition_started = Mutex::new(None);
+        let report = |event| {
+            if matches!(event, OcrEvent::Recognizing { .. }) {
+                recognition_started
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(Instant::now);
+            }
+        };
+        let cancellation = OcrCancellation::default();
+        result = engine.recognize_with(&request, &OcrControl::new(&cancellation, &report))?;
+        let finished = Instant::now();
+        let split = recognition_started
+            .into_inner()
+            .unwrap()
+            .unwrap_or(finished);
+        detect_ms += split.duration_since(started).as_secs_f64() * 1000.;
+        recognize_ms += finished.duration_since(split).as_secs_f64() * 1000.;
+        samples.push(finished.duration_since(started).as_secs_f64() * 1000.);
     }
+    let detect_ms = detect_ms / runs as f64;
+    let recognize_ms = recognize_ms / runs as f64;
     let stats = latency_stats(&samples).expect("validated positive run count");
     Ok(format!(
         r#"  {{
@@ -139,6 +169,9 @@ fn benchmark_image(
     "width": {width},
     "height": {height},
     "first_ms": {first_ms},
+    "detect_ms": {detect_ms},
+    "recognize_ms": {recognize_ms},
+    "stage_timing_statistic": "arithmetic-mean",
     "latency_ms": {{
       "samples": {samples:?},
       "p50": {p50},
@@ -165,9 +198,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         size,
         warmup,
         runs,
+        threads,
     } = parse_args(&args)?;
     let started = Instant::now();
-    let mut engine = PaddleOcr::load(root, size, 2)?;
+    let mut engine = PaddleOcr::load(root, size, threads)?;
     let model_load_ms = started.elapsed().as_secs_f64() * 1000.;
     let mut inputs = Vec::with_capacity(images.len());
     for path in images {
@@ -177,7 +211,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         r#"{{
   "model": "PP-OCRv6_{size}",
   "engine": "onnxruntime-cpu",
-  "intra_threads": 2,
+  "intra_threads": {threads},
   "percentile_method": "nearest-rank",
   "timing_scope": "predecoded-image-to-ocr-result",
   "cpu": {cpu},
@@ -218,6 +252,15 @@ fn accepts_one_or_more_images_with_optional_counts() {
         (args.size, args.warmup, args.runs),
         (ModelSize::Small, 0, 3)
     );
+}
+
+#[test]
+fn keeps_warmup_compatibility_and_accepts_explicit_threads() {
+    let old = ["models", "a.png", "small", "2", "7"].map(OsString::from);
+    let args = parse_args(&old).unwrap();
+    assert_eq!((args.warmup, args.runs, args.threads), (2, 7, 2));
+    let new = ["models", "a.png", "small", "2", "7", "4"].map(OsString::from);
+    assert_eq!(parse_args(&new).unwrap().threads, 4);
 }
 
 #[test]

@@ -248,9 +248,20 @@ impl Desktop {
     }
 
     fn begin_request(&mut self) {
+        self.cancel_ocr();
         self.generation += 1;
         self.pending = Some(Generation(self.generation));
         self.error = None;
+    }
+
+    /// 取消只清当前请求，已有文本与历史保持原样。
+    fn cancel_ocr(&mut self) {
+        if let (EngineState::Ready(engine), Some(generation)) = (&self.engine, self.pending) {
+            engine.worker.cancel(generation);
+        }
+        self.pending = None;
+        self.decoding = None;
+        self.queued_drop = None;
     }
 
     fn drop_image(&mut self, path: &Path) {
@@ -471,8 +482,24 @@ impl eframe::App for Desktop {
         let EngineState::Ready(engine) = &self.engine else {
             return;
         };
+        while let Some((generation, _event)) = engine.worker.try_recv_event() {
+            if self.pending == Some(generation) {
+                // T04B 在此保存阶段供反馈区展示；当前只触发最小重绘。
+                ctx.request_repaint();
+            }
+        }
         match engine.worker.try_recv() {
             Ok(result) => {
+                if result
+                    .result
+                    .as_ref()
+                    .is_err_and(|error| error.is_cancelled())
+                {
+                    if self.pending == Some(result.generation) {
+                        self.pending = None;
+                    }
+                    return;
+                }
                 if let Some(text) = self.receive(result) {
                     ctx.copy_text(text);
                 }

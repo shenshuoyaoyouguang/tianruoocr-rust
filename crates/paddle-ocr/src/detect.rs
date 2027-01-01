@@ -4,14 +4,14 @@ use imageproc::{
     geometry::{contour_area, min_area_rect},
     point::Point as Pixel,
 };
-use tianruo_core::{OcrError, OcrOptions, OcrStage, Point};
+use tianruo_core::{OcrControl, OcrError, OcrOptions, OcrStage, Point};
 use tianruo_onnx::OnnxSession;
 
-pub(super) fn detect(
-    session: &mut OnnxSession,
+pub(super) fn normalize(
     image: &RgbImage,
     options: OcrOptions,
-) -> Result<Vec<[Point; 4]>, OcrError> {
+    input: &mut Vec<f32>,
+) -> (usize, usize, f32, f32) {
     let width = image.width() as f32;
     let height = image.height() as f32;
     let scale = (options.det_limit_side_len.min(super::MAX_DETECTION_SIDE) as f32
@@ -22,7 +22,7 @@ pub(super) fn detect(
     let h = align(height);
     let dx = width / w as f32;
     let dy = height / h as f32;
-    let mut input = vec![0.; 3 * w * h];
+    input.resize(3 * w * h, 0.);
     for y in 0..h {
         let sy = ((y as f32 + 0.5) * dy - 0.5).clamp(0., height - 1.);
         for x in 0..w {
@@ -34,38 +34,50 @@ pub(super) fn detect(
             }
         }
     }
-    let candidates = session.with_first_output(&[1, 3, h, w], &input, |shape, data| {
-        if shape != [1, 1, h as i64, w as i64] {
-            return Err(OcrError::at(
-                OcrStage::Detection,
-                format_args!("unexpected DB output shape {shape:?}"),
-            ));
-        }
-        let mask = GrayImage::from_fn(w as u32, h as u32, |x, y| {
-            Luma([u8::from(
-                data[y as usize * w + x as usize] > options.det_binary_threshold,
-            )])
-        });
-        let mut candidates = Vec::new();
-        for contour in candidate_contours(find_contours(&mask)) {
-            let rect = min_area_rect(&contour.points);
-            let Some(expanded) = expand(rect, options.det_unclip_ratio) else {
-                continue;
-            };
-            let score = score(rect, data, w, h);
-            if !score.is_finite() || score < options.det_box_score_threshold {
-                continue;
+    (w, h, dx, dy)
+}
+
+pub(super) fn detect(
+    session: &mut OnnxSession,
+    image: &RgbImage,
+    options: OcrOptions,
+    input: &mut Vec<f32>,
+    control: &OcrControl<'_>,
+) -> Result<Vec<[Point; 4]>, OcrError> {
+    let (w, h, dx, dy) = normalize(image, options, input);
+    let candidates =
+        session.with_first_output_with_control(&[1, 3, h, w], input, control, |shape, data| {
+            if shape != [1, 1, h as i64, w as i64] {
+                return Err(OcrError::at(
+                    OcrStage::Detection,
+                    format_args!("unexpected DB output shape {shape:?}"),
+                ));
             }
-            let points = expanded.map(|p| Point {
-                x: (p.x * dx).round().clamp(0., (image.width() - 1) as f32) as i32,
-                y: (p.y * dy).round().clamp(0., (image.height() - 1) as f32) as i32,
+            let mask = GrayImage::from_fn(w as u32, h as u32, |x, y| {
+                Luma([u8::from(
+                    data[y as usize * w + x as usize] > options.det_binary_threshold,
+                )])
             });
-            if points[0] != points[1] && points[0] != points[3] {
-                candidates.push(Candidate::new(points, score));
+            let mut candidates = Vec::new();
+            for contour in candidate_contours(find_contours(&mask)) {
+                let rect = min_area_rect(&contour.points);
+                let Some(expanded) = expand(rect, options.det_unclip_ratio) else {
+                    continue;
+                };
+                let score = score(rect, data, w, h);
+                if !score.is_finite() || score < options.det_box_score_threshold {
+                    continue;
+                }
+                let points = expanded.map(|p| Point {
+                    x: (p.x * dx).round().clamp(0., (image.width() - 1) as f32) as i32,
+                    y: (p.y * dy).round().clamp(0., (image.height() - 1) as f32) as i32,
+                });
+                if points[0] != points[1] && points[0] != points[3] {
+                    candidates.push(Candidate::new(points, score));
+                }
             }
-        }
-        Ok(candidates)
-    })?;
+            Ok(candidates)
+        })?;
     let mut boxes = suppress_duplicates(candidates);
     reading_order(&mut boxes);
     Ok(boxes.into_iter().map(|b| b.points).collect())
