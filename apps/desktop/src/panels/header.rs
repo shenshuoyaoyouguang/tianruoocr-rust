@@ -17,6 +17,7 @@ pub fn header(ui: &mut Ui, model: &PillModel, breakpoint: Breakpoint) {
             ((HEADER_H - content_height) / 2.0) as i8,
         ))
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.spacing_mut().interact_size.y = content_height;
             ui.set_min_height(content_height);
             ui.horizontal(|ui| {
@@ -78,7 +79,11 @@ mod tests {
 
     #[test]
     fn header_has_frozen_height_at_all_breakpoints() {
-        for breakpoint in [Breakpoint::Wide, Breakpoint::Medium, Breakpoint::Narrow] {
+        for (width, breakpoint) in [
+            (720.0, Breakpoint::Wide),
+            (600.0, Breakpoint::Medium),
+            (420.0, Breakpoint::Narrow),
+        ] {
             for (status, label, detail) in [
                 (PillStatus::Ready, "就绪", "PP-OCRv6 Small"),
                 (
@@ -93,10 +98,11 @@ mod tests {
                 ),
             ] {
                 let mut harness = Harness::builder()
+                    .with_size(egui::vec2(width, 200.0))
                     .allow_missing_glyphs()
                     .with_theme(egui::Theme::Light)
                     .build_ui_state(
-                        move |ui, height| {
+                        move |ui, geometry| {
                             crate::theme::apply(ui.ctx());
                             ui.set_style(ui.ctx().global_style());
                             let model = PillModel {
@@ -104,16 +110,24 @@ mod tests {
                                 label: label.into(),
                                 detail: Some(detail.into()),
                             };
-                            *height = ui
-                                .scope(|ui| header(ui, &model, breakpoint))
-                                .response
-                                .rect
-                                .height();
+                            let available = ui.available_rect_before_wrap();
+                            let rect = ui.scope(|ui| header(ui, &model, breakpoint)).response.rect;
+                            *geometry = (rect, available);
                         },
-                        0.0,
+                        (egui::Rect::NOTHING, egui::Rect::NOTHING),
                     );
                 harness.run_steps(3);
-                assert_eq!(*harness.state(), HEADER_H);
+                let (rect, available) = *harness.state();
+                assert_eq!(rect.height(), HEADER_H);
+                assert_eq!(rect.x_range(), available.x_range());
+                assert!(harness.output().shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Rect(background) if background.fill == SURFACE && background.rect == rect)
+                }));
+                assert!(harness.output().shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::LineSegment { points, stroke } if stroke.color == BORDER
+                        && points[0] == egui::pos2(available.left(), rect.bottom() - 0.5)
+                        && points[1] == egui::pos2(available.right(), rect.bottom() - 0.5))
+                }));
                 harness.get_by_label("天若 OCR");
                 harness.get_by_label(&format!("{label} {detail}"));
             }

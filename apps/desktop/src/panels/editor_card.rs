@@ -62,6 +62,40 @@ fn empty_state(
     can_capture: bool,
     editor_open: &mut bool,
 ) -> Option<Action> {
+    let available = ui.available_rect_before_wrap();
+    // 只测量紧凑内容，不绘制、不接收输入；随后把整组放进卡片中央。
+    let mut measuring = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("empty_state_measure")
+            .max_rect(available)
+            .layout(egui::Layout::top_down(egui::Align::Center))
+            .invisible(),
+    );
+    empty_state_contents(&mut measuring, breakpoint, can_capture, &mut false);
+    let height = measuring.min_rect().height();
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(
+            available.left(),
+            (available.center().y - height / 2.0).max(available.top()),
+        ),
+        egui::vec2(available.width(), height),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt("empty_state_contents")
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| empty_state_contents(ui, breakpoint, can_capture, editor_open),
+    )
+    .inner
+}
+
+fn empty_state_contents(
+    ui: &mut Ui,
+    breakpoint: Breakpoint,
+    can_capture: bool,
+    editor_open: &mut bool,
+) -> Option<Action> {
     let mut action = None;
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = SPACE_1 / 2.0;
@@ -76,19 +110,14 @@ fn empty_state(
                 .small()
                 .color(TEXT_TERTIARY),
         );
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 0.0;
-            ui.horizontal(|ui| {
-                if ui
-                    .link("在此粘贴或编辑文字")
-                    .on_hover_text("截图快捷键：Ctrl+Shift+F4")
-                    .clicked()
-                {
-                    *editor_open = true;
-                    ui.ctx().request_repaint();
-                }
-            });
-        });
+        if ui
+            .link("在此粘贴或编辑文字")
+            .on_hover_text("截图快捷键：Ctrl+Shift+F4")
+            .clicked()
+        {
+            *editor_open = true;
+            ui.ctx().request_repaint();
+        }
         ui.add_space(SPACE_1 / 2.0);
         let mut buttons = |ui: &mut Ui| {
             if capture_button(ui, can_capture) {
@@ -105,7 +134,29 @@ fn empty_state(
             }
         };
         if breakpoint == Breakpoint::Wide {
-            ui.horizontal_centered(&mut buttons);
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let capture = if cfg!(windows) {
+                "截图识别"
+            } else {
+                "截图识别（仅 Windows）"
+            };
+            let width = [capture, "选择图片…"]
+                .into_iter()
+                .map(|label| {
+                    (ui.painter()
+                        .layout_no_wrap(label.into(), font.clone(), TEXT_PRIMARY)
+                        .size()
+                        .x
+                        + SPACE_6)
+                        .max(BTN_MD)
+                })
+                .sum::<f32>()
+                + ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, BTN_LG),
+                egui::Layout::left_to_right(egui::Align::Center),
+                &mut buttons,
+            );
         } else {
             ui.vertical_centered(&mut buttons);
         }
@@ -164,27 +215,133 @@ pub fn hover_overlay(parent: &mut Ui, hovering_files: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{fake_engine, harness_for};
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn empty_state_keeps_actions_without_persistent_shortcut() {
-        let mut harness = Harness::builder()
-            .allow_missing_glyphs()
-            .with_theme(egui::Theme::Light)
-            .build_ui_state(
-                |ui, editor_open| {
-                    crate::theme::apply(ui.ctx());
-                    empty_state(ui, Breakpoint::Wide, true, editor_open);
-                },
-                false,
+        let mut wide_geometry = None;
+        for (width, height, breakpoint) in [
+            (720.0, 520.0, Breakpoint::Wide),
+            (720.0, 700.0, Breakpoint::Wide),
+            (600.0, 480.0, Breakpoint::Medium),
+            (420.0, 360.0, Breakpoint::Narrow),
+        ] {
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(width, height))
+                .allow_missing_glyphs()
+                .with_theme(egui::Theme::Light)
+                .build_ui_state(
+                    move |ui, (editor_open, available)| {
+                        crate::theme::apply(ui.ctx());
+                        *available = ui.available_rect_before_wrap();
+                        empty_state(ui, breakpoint, true, editor_open);
+                    },
+                    (false, egui::Rect::NOTHING),
+                );
+            harness.run();
+            harness.get_by_label("在此粘贴或编辑文字");
+            harness.get_by_label("选择图片…");
+            assert!(harness.query_by_label("Ctrl+Shift+F4").is_none());
+            let icon = harness.get_by_label("▧").rect();
+            let title = harness.get_by_label("拖入图片，或框选屏幕文字").rect();
+            let description = harness
+                .get_by_label("支持 PNG、JPEG 图片，也可以按快捷键截图")
+                .rect();
+            let link = harness.get_by_label("在此粘贴或编辑文字").rect();
+            let capture = harness
+                .get_by_label(if cfg!(windows) {
+                    "截图识别"
+                } else {
+                    "截图识别（仅 Windows）"
+                })
+                .rect();
+            let pick = harness.get_by_label("选择图片…").rect();
+            let available = harness.state().1;
+            let group = icon
+                .union(title)
+                .union(description)
+                .union(link)
+                .union(capture)
+                .union(pick);
+            assert!(
+                (group.center().x - available.center().x).abs() <= 1.0,
+                "{width}x{height}: {group:?} {available:?}"
             );
-        harness.run();
-        harness.get_by_label("在此粘贴或编辑文字");
-        harness.get_by_label("选择图片…");
-        assert!(harness.query_by_label("Ctrl+Shift+F4").is_none());
-        harness.get_by_label("在此粘贴或编辑文字").click();
-        harness.run();
-        assert!(*harness.state());
+            assert!(
+                (group.center().y - available.center().y).abs() <= 1.0,
+                "{width}x{height}: {group:?} {available:?}"
+            );
+            for rect in [icon, title, description, link] {
+                assert!((rect.center().x - available.center().x).abs() <= 1.0);
+            }
+            assert_eq!(capture.height(), BTN_LG);
+            assert_eq!(pick.height(), BTN_MD);
+            assert!(
+                title.top() >= icon.bottom()
+                    && description.top() >= title.bottom()
+                    && link.top() >= description.bottom()
+            );
+            assert!(capture.top() >= link.bottom());
+            assert!(capture.top() - link.bottom() <= SPACE_3);
+            assert!(pick.bottom() <= height);
+            if breakpoint == Breakpoint::Wide {
+                assert_eq!(capture.center().y, pick.center().y);
+                assert!((capture.union(pick).center().x - available.center().x).abs() <= 1.0);
+                assert!(pick.left() > capture.right());
+                let gaps = [
+                    title.top() - icon.bottom(),
+                    description.top() - title.bottom(),
+                    link.top() - description.bottom(),
+                    capture.top() - link.bottom(),
+                ];
+                if let Some((previous_height, previous_group, previous_gaps)) = wide_geometry {
+                    let previous_group: egui::Rect = previous_group;
+                    assert_eq!(group.height(), previous_group.height());
+                    assert_eq!(gaps, previous_gaps);
+                    assert_eq!(
+                        group.center().y - previous_group.center().y,
+                        (height - previous_height) / 2.0
+                    );
+                }
+                wide_geometry = Some((height, group, gaps));
+            } else {
+                assert!(pick.top() >= capture.bottom());
+                assert!((capture.center().x - available.center().x).abs() <= 1.0);
+                assert!((pick.center().x - available.center().x).abs() <= 1.0);
+            }
+            harness.get_by_label("在此粘贴或编辑文字").click();
+            harness.run();
+            assert!(harness.state().0);
+
+            let mut app = harness_for(Desktop::from_engine(true, Ok(fake_engine())));
+            app.set_size(egui::vec2(width, height));
+            app.run();
+            let workspace = app.get_by_label("编辑工作区").rect();
+            let icon = app.get_by_label("▧").rect();
+            let link = app.get_by_label("在此粘贴或编辑文字").rect();
+            let capture = app
+                .get_all_by_label(if cfg!(windows) {
+                    "截图识别"
+                } else {
+                    "截图识别（仅 Windows）"
+                })
+                .last()
+                .unwrap()
+                .rect();
+            let pick = app.get_all_by_label("选择图片…").last().unwrap().rect();
+            let group = icon.union(link).union(capture).union(pick);
+            assert!((group.center().x - workspace.center().x).abs() <= 1.0);
+            assert!(
+                (group.center().y - workspace.center().y).abs() <= 1.0,
+                "{width}x{height}: {group:?} {workspace:?}"
+            );
+            assert!(pick.bottom() <= height);
+            app.get_by_label("在此粘贴或编辑文字").click();
+            app.run();
+            assert!(app.state().editor_open);
+            app.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        }
     }
 
     #[test]
