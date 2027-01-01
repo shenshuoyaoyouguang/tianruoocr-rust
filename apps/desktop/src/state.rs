@@ -564,6 +564,7 @@ mod tests {
     fn result(texts: &[&str]) -> OcrResult {
         OcrResult {
             generation: Generation(1),
+            metrics: tianruo_core::OcrMetrics::default(),
             blocks: texts
                 .iter()
                 .map(|text| TextBlock {
