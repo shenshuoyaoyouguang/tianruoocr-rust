@@ -2,7 +2,8 @@
 //!
 //! 头部面板负责唯一状态胶囊；此处仅 busy && can_cancel 显示取消入口。
 //! 有确定百分比时绘制 2px 进度条，否则忙碌状态由头部胶囊表达。
-//! 提示按模型顺序最多显示两条，关闭动作保留原索引；识别错误正文第一行之后
+//! 提示默认按模型顺序显示两条，其余通过“还有 N 条”展开，关闭动作保留原索引。
+//! 余下提示的开合由独立 egui 状态保存；识别错误正文第一行之后
 //! 是 state 提供的原始详情，通过调用方持有的 detail_open 折叠。
 //! 所有动作只回传；Toast 由主窗口末尾唯一绘制，此处不修改或重复绘制。
 
@@ -29,7 +30,7 @@ pub enum FeedbackAction {
     Dismiss(usize),
 }
 
-/// 绘制确定进度、最多两条提示与取消入口，并回传本帧操作。
+/// 绘制确定进度、默认两条提示与余量展开入口、取消入口，并回传本帧操作。
 ///
 /// `toast` 保留冻结接口；仅由主窗口调用其 paint，避免同一帧出现重复短提示。
 /// `detail_open` 只控制识别错误原始详情，不改变模型或动作。
@@ -66,7 +67,32 @@ pub fn area(
             )
             .on_hover_text(format!("识别进度：{percent:.0}%"));
         }
-        for (index, alert) in model.alerts.iter().enumerate().take(2) {
+        let more_id = ui.make_persistent_id("feedback_more_alerts");
+        let mut more_open =
+            ui.data_mut(|data| data.get_persisted::<bool>(more_id).unwrap_or(false));
+        for (index, alert) in model.alerts.iter().enumerate() {
+            if index == 2 {
+                let label = if more_open {
+                    "收起其余提示".to_owned()
+                } else {
+                    format!("还有 {} 条", model.alerts.len() - 2)
+                };
+                if widgets::button(
+                    ui,
+                    &label,
+                    widgets::ButtonKind::Ghost,
+                    widgets::ButtonSize::Sm,
+                )
+                .clicked()
+                {
+                    more_open = !more_open;
+                    ui.data_mut(|data| data.insert_persisted(more_id, more_open));
+                    ui.ctx().request_repaint();
+                }
+            }
+            if index >= 2 && !more_open {
+                break;
+            }
             ui.push_id(("feedback_alert", index), |ui| {
                 let kind = match alert.severity {
                     AlertSeverity::Success => BannerKind::Success,
@@ -395,5 +421,48 @@ mod tests {
             Some("已复制 4 个字符")
         );
         assert!(h.query_by_label("已复制 4 个字符").is_none());
+    }
+
+    #[test]
+    fn feedback_extra_alerts_expand_and_dismiss_original_index_independently_of_details() {
+        let mut model = model();
+        for index in 0..3 {
+            model.alerts.push(AlertModel {
+                severity: AlertSeverity::Warning,
+                title: Some(format!("提示{index}")),
+                body: format!("说明{index}"),
+                mono_paths: Vec::new(),
+                actions: if index == 2 {
+                    vec![AlertAction::Dismiss]
+                } else {
+                    Vec::new()
+                },
+                dismissible: index == 2,
+            });
+        }
+        let mut h = harness(model);
+        h.state_mut().detail_open = true;
+        h.run_steps(1);
+        h.get_by_label("还有 1 条");
+        assert!(h.query_by_label("提示2").is_none());
+        h.get_by_label("还有 1 条").click();
+        h.run_steps(2);
+        h.get_by_label("提示2");
+        assert!(h.state().detail_open, "展开余下提示不得改变错误详情状态");
+        assert_eq!(h.state().action, None);
+        h.run_steps(1);
+        h.get_by_label("提示2");
+        h.get_by_label("关闭").click();
+        h.run_steps(1);
+        assert_eq!(h.state().action, Some(FeedbackAction::Dismiss(2)));
+        h.get_by_label("关闭提示").click();
+        h.run_steps(1);
+        assert_eq!(h.state().action, Some(FeedbackAction::Dismiss(2)));
+        h.get_by_label("收起其余提示").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("提示2").is_none());
+        h.get_by_label("还有 1 条");
+        assert!(h.state().detail_open, "收起余下提示不得改变错误详情状态");
+        assert_eq!(h.state().action, None);
     }
 }
