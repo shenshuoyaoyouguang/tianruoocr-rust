@@ -2120,6 +2120,7 @@ mod tests {
         drawer.get_by_label("旧记录").hover();
         h.run();
         assert_eq!(click_and_collect_copy(&mut h, "复制"), ["旧记录"]);
+        h.get_by_label("已复制 3 个字符");
         assert_eq!(h.state().text, "天若\n文字");
         assert_eq!(history_texts(h.state()), ["旧记录", "天若\n文字"]);
         assert_eq!(h.get_all_by_label("识别历史").count(), 1);
@@ -2136,6 +2137,11 @@ mod tests {
             history: history_entries(&["要载入的文字", "新记录"]),
             show_history: true,
             pending: Some(Generation(8)),
+            recognizing: true,
+            progress_percent: Some(50.0),
+            last_completion: Some(CompletionView::from_completion(failure(7).result.as_ref())),
+            retry_image: Some(ImageInput::from_rgb8(1, 1, vec![0; 3]).unwrap()),
+            retry_path: Some(PathBuf::from("unused-history-retry.png")),
             ..Default::default()
         };
         app.search.open = true;
@@ -2155,11 +2161,20 @@ mod tests {
         assert!(h.state().editor_open);
         assert!(!h.state().search.open);
         assert!(h.state().show_history);
+        assert!(!h.state().recognizing);
+        assert_eq!(h.state().progress_percent, None);
+        assert!(h.state().retry_image.is_none());
+        assert!(h.state().retry_path.is_none());
+        h.get_by_label("已载入编辑");
         h.state_mut().receive(result(8, "迟到结果"));
         h.state_mut().receive(failure(8));
+        h.state_mut()
+            .receive_progress(Generation(8), OcrEvent::Recognizing { index: 1, total: 1 });
         assert_eq!(h.state().text, "要载入的文字");
         assert_eq!(pending_after_load, None);
         assert!(h.state().last_completion.is_none());
+        assert_eq!(h.state().progress_percent, None);
+        assert!(matches!(h.state().phase, EnginePhase::Failed(_)));
         assert_eq!(history_texts(h.state()), ["要载入的文字", "新记录"]);
         h.state_mut().search.open = true;
         h.run();
@@ -2191,6 +2206,7 @@ mod tests {
         h.run();
         assert!(h.state().history.is_empty());
         assert_eq!(h.state().text, "当前编辑");
+        h.get_by_label("已清空历史");
         h.get_by_label("还没有识别记录");
         h.get_by_label("调整条数").click();
         h.run();
