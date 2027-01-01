@@ -181,7 +181,10 @@ impl OcrCancellation {
     }
 }
 
-/// 注册的运行操作，释放后不再接收新的取消通知。
+/// 注册的运行操作，释放时注销后续取消通知。
+///
+/// 释放不等待取消方已复制或正在执行的回调；这些回调仍可完成旧通知。
+/// `drop` 不构成回调完成屏障，不能用它判断所有旧回调已经结束。
 pub struct OcrCancellationGuard<'a> {
     cancellation: &'a OcrCancellation,
     callback: CancelCallback,
@@ -314,6 +317,27 @@ mod tests {
     #[test]
     fn cancellation_registration_race_delivers_without_holding_callback_lock() {
         use std::sync::{Barrier, atomic::AtomicUsize};
+        fn assert_callback_lock_available(cancellation: &OcrCancellation) {
+            let (acquired, observed) = std::sync::mpsc::channel();
+            let cancellation = cancellation.clone();
+            let waiter = std::thread::spawn(move || {
+                let _lock = cancellation.0.callbacks.lock().unwrap();
+                let _ = acquired.send(());
+            });
+            // 允许另一注册线程短暂持锁，同时仍能发现回调自身持锁造成的死锁。
+            assert_eq!(
+                observed.recv_timeout(std::time::Duration::from_secs(2)),
+                Ok(())
+            );
+            waiter.join().unwrap();
+        }
+        // 先确保回调已经注册，再取消，确定性覆盖取消方直接执行回调的路径。
+        let cancellation = OcrCancellation::default();
+        let control = OcrControl::new(&cancellation, &|_| {});
+        let check_lock = cancellation.clone();
+        let registration = control.on_cancel(move || assert_callback_lock_available(&check_lock));
+        cancellation.cancel();
+        drop(registration);
         for _ in 0..64 {
             let cancellation = OcrCancellation::default();
             let barrier = Arc::new(Barrier::new(2));
@@ -329,7 +353,7 @@ mod tests {
             let control = OcrControl::new(&cancellation, &|_| {});
             barrier.wait();
             let guard = control.on_cancel(move || {
-                assert!(check_lock.0.callbacks.try_lock().is_ok());
+                assert_callback_lock_available(&check_lock);
                 calls.fetch_add(1, Ordering::SeqCst);
             });
             thread.join().unwrap();
