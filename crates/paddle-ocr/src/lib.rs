@@ -22,6 +22,13 @@ use tianruo_onnx::OnnxSession;
 
 pub const MAX_DETECTION_SIDE: u32 = 4000;
 
+/// 转发 ONNX 运行库初始化，只缓存成功结果，失败后可以修复运行库并重试。
+///
+/// 此入口不加载模型、不创建模型会话（session），也不创建识别工作线程（worker）。
+pub fn initialize_runtime() -> Result<(), OcrError> {
+    tianruo_onnx::initialize_runtime()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelSize {
     Tiny,
@@ -446,6 +453,67 @@ fn decode(shape: &[i64], data: &[f32], labels: &[String]) -> Result<(String, f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn initialize_runtime_forwards_retry_without_loading_models() {
+        use std::{env, fs, process::Command};
+
+        if let Some(source) = env::var_os("TIANRUO_TEST_PADDLE_RUNTIME_SOURCE") {
+            fs::write("onnxruntime.dll", b"invalid runtime DLL").unwrap();
+            let error = initialize_runtime().unwrap_err();
+            assert!(matches!(
+                error,
+                OcrError::Stage {
+                    stage: OcrStage::ModelLoad,
+                    ..
+                }
+            ));
+            assert!(error.to_string().contains("onnxruntime.dll"));
+            eprintln!("Paddle 入口转发无效 DLL 错误：{error}");
+
+            fs::copy(source, "onnxruntime.dll").unwrap();
+            initialize_runtime().unwrap();
+            initialize_runtime().unwrap();
+            let Err(error) = PaddleOcr::load(".", ModelSize::Small, 2) else {
+                panic!("初始化运行库后错误地接受了缺失模型");
+            };
+            assert!(matches!(
+                error,
+                OcrError::Stage {
+                    stage: OcrStage::ModelLoad,
+                    ..
+                }
+            ));
+            assert!(error.to_string().contains("inference.yml"));
+            initialize_runtime().unwrap();
+            if let Some(root) = env::var_os("TIANRUO_PADDLE_MODELS") {
+                PaddleOcr::load(root, ModelSize::Small, 2).unwrap();
+                eprintln!("重复初始化后真实 Small 模型加载成功");
+            }
+            eprintln!("Paddle 入口同进程修复重试、重复初始化及模型缺失校验通过");
+            return;
+        }
+        let Some(source) = env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) else {
+            return; // 与 onnx retry 用例相同，由测试环境提供可安装的运行库。
+        };
+        let source = fs::canonicalize(source).unwrap();
+        let dir = env::temp_dir().join(format!("tianruo-paddle-init-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::initialize_runtime_forwards_retry_without_loading_models",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env("TIANRUO_TEST_PADDLE_RUNTIME_SOURCE", source)
+            .env("ORT_DYLIB_PATH", dir.join("onnxruntime.dll"))
+            .status()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+    }
 
     fn assert_result_metrics(result: &OcrResult) {
         let metrics = result.metrics;

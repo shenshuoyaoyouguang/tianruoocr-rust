@@ -58,6 +58,13 @@ fn environment() -> Result<Environment, OcrError> {
     Ok(env)
 }
 
+/// 初始化 CPU ONNX 运行库，只缓存成功结果，失败后可以修复运行库并重试。
+///
+/// 此入口不加载模型、不创建模型会话（session），也不创建识别工作线程（worker）。
+pub fn initialize_runtime() -> Result<(), OcrError> {
+    environment().map(|_| ())
+}
+
 pub struct OnnxSession(Session);
 
 #[derive(Debug)]
@@ -378,6 +385,63 @@ mod tests {
             .args(["--exact", "tests::retry_after_installing_missing_runtime"])
             .current_dir(&dir)
             .env("TIANRUO_TEST_RUNTIME_SOURCE", source)
+            .env("ORT_DYLIB_PATH", dir.join("onnxruntime.dll"))
+            .status()
+            .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn initialize_runtime_retries_invalid_dll_without_poisoning_model_load() {
+        use std::{env, fs, process::Command};
+
+        if let Some(source) = env::var_os("TIANRUO_TEST_INITIALIZE_RUNTIME_SOURCE") {
+            fs::write("onnxruntime.dll", b"invalid runtime DLL").unwrap();
+            let error = initialize_runtime().unwrap_err();
+            assert!(matches!(
+                error,
+                OcrError::Stage {
+                    stage: OcrStage::ModelLoad,
+                    ..
+                }
+            ));
+            assert!(error.to_string().contains("onnxruntime.dll"));
+            eprintln!("无效 DLL 初始化明确失败：{error}");
+
+            fs::copy(source, "onnxruntime.dll").unwrap();
+            initialize_runtime().unwrap();
+            initialize_runtime().unwrap();
+            let Err(error) = OnnxSession::load("missing-model.onnx", 2) else {
+                panic!("初始化运行库后错误地接受了缺失模型");
+            };
+            assert!(matches!(
+                error,
+                OcrError::Stage {
+                    stage: OcrStage::ModelLoad,
+                    ..
+                }
+            ));
+            assert!(error.to_string().contains("missing-model.onnx"));
+            initialize_runtime().unwrap();
+            eprintln!("修复 DLL 后同进程重试、重复初始化及模型缺失校验通过");
+            return;
+        }
+        let Some(source) = env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) else {
+            return; // 与已有 retry 用例相同，由测试环境提供可安装的运行库。
+        };
+        let source = fs::canonicalize(source).unwrap();
+        let dir = env::temp_dir().join(format!("tianruo-ort-init-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::initialize_runtime_retries_invalid_dll_without_poisoning_model_load",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env("TIANRUO_TEST_INITIALIZE_RUNTIME_SOURCE", source)
             .env("ORT_DYLIB_PATH", dir.join("onnxruntime.dll"))
             .status()
             .unwrap();
