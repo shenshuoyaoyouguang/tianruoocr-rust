@@ -2,11 +2,31 @@
 
 use ort::{
     environment::Environment,
-    session::Session,
+    session::{RunOptions, Session},
     value::{Outlet, TensorElementType, TensorRef, ValueType},
 };
-use std::{path::Path, sync::Mutex};
-use tianruo_core::{OcrError, OcrStage};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tianruo_core::{OcrControl, OcrError, OcrStage};
+
+fn with_run_options<T>(
+    control: &OcrControl<'_>,
+    run: impl FnOnce(&RunOptions) -> Result<T, OcrError>,
+) -> Result<T, OcrError> {
+    control.check_cancelled()?;
+    // 每次推理独立创建，迟到的取消回调不会污染下一次运行。
+    let options = Arc::new(RunOptions::new().map_err(inference_error)?);
+    let terminate = Arc::clone(&options);
+    let _registration = control.on_cancel(move || {
+        let _ = terminate.terminate();
+    });
+    control.check_cancelled()?;
+    let result = run(&options);
+    control.check_cancelled()?;
+    result
+}
 
 fn environment() -> Result<Environment, OcrError> {
     // ort allows one environment per process. Cache only success so Retry can load a repaired DLL.
@@ -195,6 +215,31 @@ impl OnnxSession {
         consume(shape, data)
     }
 
+    /// 运行期间直接把取消通知传给 ORT terminate；终止统一返回 Cancelled。
+    pub fn with_first_output_with_control<T>(
+        &mut self,
+        shape: &[usize],
+        data: &[f32],
+        control: &OcrControl<'_>,
+        consume: impl FnOnce(&[i64], &[f32]) -> Result<T, OcrError>,
+    ) -> Result<T, OcrError> {
+        control.check_cancelled()?;
+        validate_input(shape, data.len())?;
+        with_run_options(control, |options| {
+            let input = TensorRef::from_array_view((shape, data)).map_err(inference_error)?;
+            let outputs = self
+                .0
+                .run_with_options(ort::inputs![input], options)
+                .map_err(inference_error)?;
+            let (name, value) = outputs
+                .into_iter()
+                .next()
+                .ok_or_else(|| inference_error("ONNX model returned no outputs"))?;
+            let (shape, data) = float_output(name, &value)?;
+            consume(shape, data)
+        })
+    }
+
     /// Returns owned float tensors in model output order.
     pub fn run(&mut self, shape: &[usize], data: &[f32]) -> Result<Vec<FloatTensor>, OcrError> {
         self.infer(shape, data)?
@@ -222,6 +267,85 @@ fn float_output<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_cancelled_inference_never_starts_runtime() {
+        let cancellation = tianruo_core::OcrCancellation::default();
+        cancellation.cancel();
+        let control = tianruo_core::OcrControl::new(&cancellation, &|_| {});
+        let result: Result<(), _> = with_run_options(&control, |_| panic!("已取消仍启动推理"));
+        assert_eq!(result, Err(OcrError::Cancelled));
+    }
+
+    #[test]
+    fn cancellation_terminates_runtime_options_and_next_run_is_clean() {
+        let cancellation = tianruo_core::OcrCancellation::default();
+        let control = tianruo_core::OcrControl::new(&cancellation, &|_| {});
+        let result = with_run_options(&control, |options| {
+            cancellation.cancel();
+            // 同一次运行已收到终止信号；包装层应将后端失败映射为取消。
+            assert!(options.terminate().is_ok());
+            Err::<(), _>(inference_error("runtime terminated"))
+        });
+        assert_eq!(result, Err(OcrError::Cancelled));
+        let fresh = tianruo_core::OcrCancellation::default();
+        assert_eq!(
+            with_run_options(&tianruo_core::OcrControl::new(&fresh, &|_| {}), |_| Ok(7)),
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn installed_detector_is_terminated_during_run_and_can_run_again() {
+        let Some(root) = std::env::var_os("TIANRUO_PADDLE_MODELS") else {
+            return;
+        };
+        let path = Path::new(&root).join("PP-OCRv6_small_det_onnx/inference.onnx");
+        let mut session = OnnxSession::load(path, 2).unwrap();
+        let data = vec![0_f32; 3 * 960 * 960];
+        let cancellation = tianruo_core::OcrCancellation::default();
+        let control = OcrControl::new(&cancellation, &|_| {});
+        let (started, ready) = std::sync::mpsc::channel();
+        let cancel = cancellation.clone();
+        let thread = std::thread::spawn(move || {
+            ready
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            // 给真实 ORT 运行留下 10ms，避免只验证运行前的检查点。
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let time = std::time::Instant::now();
+            cancel.cancel();
+            time
+        });
+        let result = with_run_options(&control, |options| {
+            let input =
+                TensorRef::from_array_view(([1usize, 3, 960, 960], data.as_slice())).unwrap();
+            started.send(()).unwrap();
+            let error = match session.0.run_with_options(ort::inputs![input], options) {
+                Ok(_) => panic!("真实 ORT 没有收到运行中终止"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().to_lowercase().contains("terminate"),
+                "{error}"
+            );
+            eprintln!("真实 ORT 返回终止错误：{error}");
+            Err::<(), _>(inference_error(error))
+        });
+        let cancelled_at = thread.join().unwrap();
+        assert_eq!(result, Err(OcrError::Cancelled));
+        eprintln!("真实 ORT 取消返回耗时：{:?}", cancelled_at.elapsed());
+        let fresh = tianruo_core::OcrCancellation::default();
+        let output = session
+            .with_first_output_with_control(
+                &[1, 3, 32, 32],
+                &vec![0.; 3 * 32 * 32],
+                &OcrControl::new(&fresh, &|_| {}),
+                |shape, _| Ok(shape.to_vec()),
+            )
+            .unwrap();
+        assert_eq!(output, [1, 1, 32, 32]);
+    }
 
     #[cfg(windows)]
     #[test]
