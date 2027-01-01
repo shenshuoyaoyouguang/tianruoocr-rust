@@ -197,3 +197,4 @@ pub fn show(ui: &mut egui::Ui, entries: &[HistoryEntry], now: Instant, now_local
 | 2027-01-01 | T06A 的 HANDOFF 指标说明同样由主代理按报告统一收口；任务 §7 文档要求不扩大 §4 文件写入权限。子代理只写指标相关 rustdoc、允许代码与七项报告 | 主代理、W2预检 | T06A、T09 |
 | 2027-01-01 | T06A 可追加 OcrMetrics::from_blocks(&[TextBlock])->Self 作为跨 crate 的唯一指标计算入口，耗时初始为0、由真实识别路径填充，chars/lines 必须与 OcrResult::text() 完全一致。原真模型用例比较整份结果时，保留 generation/blocks 与非计时指标等值断言，对每次真实耗时分别检查不变量；不得要求两次运行耗时相同，也不得减少原有文本、坐标、置信度与取消覆盖 | T06A申请、主代理批准 | T06A、T04B、T06B、T09 |
 | 2027-01-01 | T07A 可将 Settings 的 model/directory 字段与 save(&Path) 开放为 pub(crate)，追加 save_default()->io::Result<()>，供 T07B 表单和显式临时位置保存测试调用；不改变字段类型、默认值、优先级或保存校验。save_default 委托原用户配置位置和同一原子保存入口，测试不得写真实用户配置 | T07A申请、主代理批准 | T07A、T07B、T09 |
+| 2027-01-01 | W3 解决 T07B 独立编译与 Layer 单一真值的边界冲突：允许 T07B 在旧 ui() 中仅把设置/导入两个 toggle_value 调用改成按钮点击后调用 open_settings/open_import，保持原文案与位置，不重排布局、不改其它操作。G3 合并时主代理保留 T03B 新布局并将对应动作接到这两个方法；不保留 show_settings/show_legacy_import 可写兼容布尔 | 主代理预检裁决 | T03B、T07B、T09 |
