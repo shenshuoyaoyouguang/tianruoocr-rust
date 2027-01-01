@@ -147,7 +147,7 @@ fn dirty_settings_import_and_history_transitions_discard_unsaved_changes() {
     h.state_mut().open_settings();
     h.run();
     assert_eq!(h.state().settings_draft, h.state().settings);
-    assert!(!h.state().settings.auto_copy);
+    assert!(h.state().settings.auto_copy);
     assert_eq!(std::fs::read(&file.0).unwrap(), saved);
     assert_eq!(h.state().text, "当前文字");
     assert_eq!(history_texts(h.state()), ["历史快照"]);
@@ -207,6 +207,7 @@ fn invalid_then_valid_settings_save_preserves_result_and_history_metrics() {
     completion.result.as_mut().unwrap().metrics.total_ms = 415;
     app.receive(completion);
     app.settings_save_path = Some(file.0.clone());
+    app.settings.auto_copy = false;
     app.settings.save(&file.0).unwrap();
     let saved = std::fs::read(&file.0).unwrap();
     let snapshot = app.history.back().unwrap().clone();

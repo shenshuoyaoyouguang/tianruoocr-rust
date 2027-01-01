@@ -2229,6 +2229,7 @@ mod tests {
     #[test]
     fn history_keeps_twenty_successful_snapshots_and_ignores_invalid_results() {
         let mut app = Desktop::default();
+        app.settings.auto_copy = false;
         for id in 1..=21 {
             app.pending = Some(Generation(id));
             assert_eq!(app.receive(result(id, &id.to_string())), None);
@@ -2365,7 +2366,7 @@ mod tests {
         harness.run();
         assert!(!file.0.exists());
         assert_eq!(harness.state().settings.model, ModelSize::Small);
-        assert!(!harness.state().settings.auto_copy);
+        assert!(harness.state().settings.auto_copy);
         assert_eq!(harness.state().history.len(), 4);
         harness.state_mut().open_settings();
         harness.run();
@@ -2402,15 +2403,15 @@ mod tests {
             settings_save_path: Some(file.0.clone()),
             ..Default::default()
         };
-        app.settings.auto_copy = true;
+        app.settings.auto_copy = false;
         app.settings.save(&file.0).unwrap();
         let before = std::fs::read(&file.0).unwrap();
         app.open_settings();
         let mut harness = harness_for(app);
         harness.get_by_label("恢复默认").click();
         harness.run();
-        assert!(!harness.state().settings_draft.auto_copy);
-        assert!(harness.state().settings.auto_copy);
+        assert!(harness.state().settings_draft.auto_copy);
+        assert!(!harness.state().settings.auto_copy);
         assert_eq!(std::fs::read(&file.0).unwrap(), before);
         harness.state_mut().settings_draft.directory = "bad\nmodel".into();
         harness.get_by_label("保存设置").click();
@@ -2644,6 +2645,7 @@ mod tests {
                 settings_save_path: Some(target.clone()),
                 ..Default::default()
             };
+            app.settings.auto_copy = false;
             app.open_settings();
             app.settings_draft.auto_copy = true;
             let mut harness = harness_for(app);
@@ -2929,7 +2931,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_copy_is_opt_in_once_per_result_and_does_not_modify_the_editor() {
+    fn auto_copy_copies_once_per_result_when_enabled_without_modifying_editor() {
         for auto_copy in [false, true] {
             for append_newline in [false, true] {
                 let mut app = Desktop {

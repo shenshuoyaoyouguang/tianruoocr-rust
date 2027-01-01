@@ -47,7 +47,7 @@ impl Default for Settings {
             model: ModelSize::Small,
             cpu_threads: 2,
             directory: String::new(),
-            auto_copy: false,
+            auto_copy: true,
             append_newline: false,
             history_limit: 20,
             merge_lines: false,
@@ -466,6 +466,8 @@ mod tests {
         let path = env::temp_dir().join(format!("tianruo-settings-{}.ini", std::process::id()));
         let mut settings = Settings::read(&path).unwrap();
         assert_eq!(settings.cpu_threads, 2);
+        assert!(settings.auto_copy);
+        assert!(!settings.append_newline);
         let (size, default_dir) = settings.resolve(None, None).unwrap();
         assert!(matches!(size, ModelSize::Small));
         assert_eq!(
@@ -754,7 +756,7 @@ mod tests {
         drafts[0].model = ModelSize::Tiny;
         drafts[1].cpu_threads = 4;
         drafts[2].directory = "models".into();
-        drafts[3].auto_copy = true;
+        drafts[3].auto_copy = false;
         drafts[4].append_newline = true;
         drafts[5].history_limit = 21;
         drafts[6].merge_lines = true;
