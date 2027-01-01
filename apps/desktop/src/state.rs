@@ -7,6 +7,7 @@
 //! 转换规则：Loading → Ready/Failed；Ready/Failed → Reloading；
 //! Reloading → Loading/Ready/Failed；相同阶段幂等，失败原因可在 Failed 内更新。
 //! 非法转换返回 false 且不修改原状态，避免迟到的加载结果直接覆盖 Ready。
+//! 就绪工作线程停止使用 worker_stopped 专用事件；通用加载转换仍拒绝 Ready → Failed。
 //!
 //! T04B 集成：调用方持有引擎、generation、进度、最近完成、警告与编辑文本；先按
 //! generation 丢弃过期完成，再用 CompletionView 分类。仅 Success 替换文本并写历史。
@@ -52,7 +53,7 @@ pub const DETAILS_LABEL: &str = "查看详情";
 /// 图片解码失败标题（UI_DESIGN §5.4）。
 pub const READ_FAILURE_TITLE: &str = "无法读取图片";
 
-/// 引擎加载失败原因；缺失文件顺序与调用方提供的必需文件顺序一致。
+/// 引擎不可用原因；缺失文件顺序与调用方提供的必需文件顺序一致。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code, reason = "T04B 加载引擎与错误反馈接线")]
 pub enum EngineFailure {
@@ -65,6 +66,8 @@ pub enum EngineFailure {
     Runtime { detail: String },
     /// 配置或模型加载失败；保留原始错误。
     LoadFailed { detail: String },
+    /// 已就绪的识别工作线程停止；与初始化失败分开保留原始详情。
+    WorkerStopped { detail: String },
 }
 
 #[allow(
@@ -111,7 +114,7 @@ impl EngineFailure {
         }
     }
 
-    /// 生成模型加载错误提示；正文保留 §7.4 的初始化失败关键串与原始错误。
+    /// 生成引擎错误提示；加载错误保留 §7.4 初始化失败关键串，线程停止保留详情与旧文本说明。
     pub fn alert(&self) -> AlertModel {
         let (title, body, paths, reveal) = match self {
             Self::ModelMissing { root, missing } => (
@@ -137,6 +140,12 @@ impl EngineFailure {
                 format!("初始化失败：{detail}"),
                 Vec::new(),
                 true,
+            ),
+            Self::WorkerStopped { detail } => (
+                "识别线程已停止",
+                format!("{detail}\n{RETAINED_TEXT}"),
+                Vec::new(),
+                false,
             ),
         };
         let mut actions = vec![AlertAction::RetryLoad];
@@ -184,6 +193,20 @@ impl EnginePhase {
     pub fn transition_to(&mut self, next: Self) -> bool {
         if self.can_transition_to(&next) {
             *self = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 处理当前就绪工作线程停止的专用事件（CONTRACTS §2.4）。
+    /// 仅 Ready 转为 Failed(WorkerStopped)，其它阶段拒绝并保留原值；调用方须检查返回值。
+    /// 不通过通用加载转换，也不扩大调用方对线程异常退出的探测能力。
+    pub fn worker_stopped(&mut self, detail: impl Display) -> bool {
+        if matches!(self, Self::Ready) {
+            *self = Self::Failed(EngineFailure::WorkerStopped {
+                detail: detail.to_string(),
+            });
             true
         } else {
             false
@@ -473,7 +496,12 @@ impl FeedbackModel {
         let (status, label, busy, overlay) = match input.phase {
             EnginePhase::Failed(failure) => {
                 alerts.push(failure.alert());
-                (PillStatus::Error, "模型未加载", false, None)
+                let label = if matches!(failure, EngineFailure::WorkerStopped { .. }) {
+                    "识别不可用"
+                } else {
+                    "模型未加载"
+                };
+                (PillStatus::Error, label, false, None)
             }
             EnginePhase::Loading | EnginePhase::Reloading => {
                 (PillStatus::Loading, "模型加载中…", true, None)
@@ -637,6 +665,98 @@ mod tests {
         let changed = EnginePhase::Failed(EngineFailure::runtime("DLL 不可用"));
         assert!(phase.transition_to(changed.clone()));
         assert_eq!(phase, changed);
+    }
+
+    #[test]
+    fn worker_stopped_moves_ready_to_failed_without_relaxing_generic_transitions() {
+        let mut phase = EnginePhase::Ready;
+        let stopped = EnginePhase::Failed(EngineFailure::WorkerStopped {
+            detail: "OCR 结果通道已断开（7）".into(),
+        });
+        assert!(!phase.can_transition_to(&stopped));
+        assert!(!phase.transition_to(stopped.clone()));
+        assert_eq!(phase, EnginePhase::Ready);
+
+        assert!(phase.worker_stopped(format_args!("OCR 结果通道已断开（{}）", 7)));
+        assert_eq!(phase, stopped);
+    }
+
+    #[test]
+    fn worker_stopped_rejects_loading_reloading_and_every_existing_failure() {
+        let phases = [
+            EnginePhase::Loading,
+            EnginePhase::Reloading,
+            EnginePhase::Failed(EngineFailure::ModelMissing {
+                root: "models".into(),
+                missing: vec!["det/inference.onnx".into()],
+            }),
+            EnginePhase::Failed(EngineFailure::runtime("运行库错误详情")),
+            failed(),
+            EnginePhase::Failed(EngineFailure::WorkerStopped {
+                detail: "先前停止详情".into(),
+            }),
+        ];
+        for original in phases {
+            let mut phase = original.clone();
+            assert!(!phase.worker_stopped("迟到的线程停止事件"));
+            assert_eq!(phase, original);
+        }
+    }
+
+    #[test]
+    fn worker_stopped_alert_preserves_detail_and_text_with_only_retry_load() {
+        let failure = EngineFailure::WorkerStopped {
+            detail: "OCR 结果通道已断开".into(),
+        };
+        let alert = failure.alert();
+        assert_eq!(alert.severity, AlertSeverity::Danger);
+        assert_eq!(alert.title.as_deref(), Some("识别线程已停止"));
+        assert!(alert.body.contains("OCR 结果通道已断开"));
+        assert!(alert.body.contains("已有文本已保留。"));
+        for misleading in ["初始化失败", "模型文件缺失", "模型目录"] {
+            assert!(!alert.body.contains(misleading));
+        }
+        assert!(alert.mono_paths.is_empty());
+        assert_eq!(alert.actions, [AlertAction::RetryLoad]);
+        assert!(!alert.dismissible);
+    }
+
+    #[test]
+    fn worker_stopped_feedback_reports_recognition_unavailable_without_busy_controls() {
+        let phase = EnginePhase::Failed(EngineFailure::WorkerStopped {
+            detail: "OCR 结果通道已断开".into(),
+        });
+        let mut snapshot = input(&phase);
+        snapshot.recognizing = true;
+        snapshot.reading_image = true;
+        snapshot.has_text = true;
+        snapshot.progress_percent = Some(42.0);
+
+        let feedback = FeedbackModel::derive(&snapshot);
+        assert_eq!(feedback.pill.status, PillStatus::Error);
+        assert_eq!(feedback.pill.label, "识别不可用");
+        assert!(
+            feedback
+                .pill
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("已有文本已保留。")
+        );
+        assert_eq!(
+            feedback.alerts,
+            [AlertModel {
+                severity: AlertSeverity::Danger,
+                title: Some("识别线程已停止".into()),
+                body: "OCR 结果通道已断开\n已有文本已保留。".into(),
+                mono_paths: Vec::new(),
+                actions: vec![AlertAction::RetryLoad],
+                dismissible: false,
+            }]
+        );
+        assert!(!feedback.busy);
+        assert!(!feedback.can_cancel);
+        assert_eq!(feedback.progress_percent, None);
     }
 
     #[test]
