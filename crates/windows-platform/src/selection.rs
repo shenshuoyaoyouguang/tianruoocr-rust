@@ -1,9 +1,12 @@
 //! 绘制顺序为原始截图、选区外遮罩、边框与文字；裁剪只读取原始位图。
-//! 画刷、字体及遮罩位图由一次框选持有，DPI 变化仅替换字体，退出自动释放。
+//! 画笔、画刷、字体与背景缓存由一次框选持有，DPI 变化替换字体；退出自动释放。
 use super::{
     ScreenBounds,
     capture::{CaptureHandles, capture_with_bitmap},
-    geometry::{label_placement, logical_size, selection_is_large_enough},
+    geometry::{
+        hint::{HintCache, HintRect, placement as hint_placement},
+        label_placement, logical_size, selection_is_large_enough,
+    },
 };
 use std::sync::mpsc::{Receiver, TryRecvError};
 use tianruo_core::{ImageInput, OcrError, Point};
@@ -32,6 +35,7 @@ const DPI_REFRESH: u32 = WM_APP + 1;
 const BRAND: COLORREF = COLORREF(0x00eb6325);
 const SURFACE: COLORREF = COLORREF(0x002a170f);
 const WHITE: COLORREF = COLORREF(0x00ffffff);
+const HINT_TEXT: &str = "拖动鼠标框选要识别的文字 · 松开识别 · Esc 或 右键 取消";
 
 struct PaintResources {
     dark_dc: HDC,
@@ -39,9 +43,12 @@ struct PaintResources {
     brand: HBRUSH,
     surface: HBRUSH,
     white: HBRUSH,
+    border_pen: HPEN,
+    outer_pen: HPEN,
     font: HFONT,
     label_font: HFONT,
     dpi: u32,
+    hints: HintCache,
 }
 
 impl Drop for PaintResources {
@@ -51,13 +58,15 @@ impl Drop for PaintResources {
             if !self.dark_dc.is_invalid() {
                 let _ = DeleteDC(self.dark_dc);
             }
-            let objects: [HGDIOBJ; 6] = [
+            let objects: [HGDIOBJ; 8] = [
                 self.dark_bitmap.into(),
                 self.brand.into(),
                 self.surface.into(),
                 self.white.into(),
                 self.font.into(),
                 self.label_font.into(),
+                self.border_pen.into(),
+                self.outer_pen.into(),
             ];
             for object in objects {
                 if !object.is_invalid() {
@@ -77,9 +86,12 @@ impl PaintResources {
                 brand: CreateSolidBrush(BRAND),
                 surface: CreateSolidBrush(SURFACE),
                 white: CreateSolidBrush(WHITE),
+                border_pen: CreatePen(PS_SOLID, 2, BRAND),
+                outer_pen: CreatePen(PS_SOLID, 1, WHITE),
                 font: HFONT::default(),
                 label_font: HFONT::default(),
                 dpi: 0,
+                hints: HintCache::default(),
             };
             resources.dark_bitmap = CreateCompatibleBitmap(bitmap, 1, 1);
             if resources.dark_dc.is_invalid()
@@ -87,6 +99,8 @@ impl PaintResources {
                 || resources.brand.is_invalid()
                 || resources.surface.is_invalid()
                 || resources.white.is_invalid()
+                || resources.border_pen.is_invalid()
+                || resources.outer_pen.is_invalid()
             {
                 return Err(OcrError::Backend("无法创建框选绘图资源".into()));
             }
@@ -381,12 +395,12 @@ fn run_selection(
                 }
                 WM_PAINT => paint_selection(
                     hwnd,
-                    handles.memory,
+                    handles,
                     desktop,
                     anchor,
                     pointer,
                     anchor_screen,
-                    &resources,
+                    &mut resources,
                 )?,
                 _ => {
                     DispatchMessageW(&msg);
@@ -398,12 +412,12 @@ fn run_selection(
 
 fn paint_selection(
     hwnd: HWND,
-    bitmap: HDC,
+    handles: &CaptureHandles,
     desktop: ScreenBounds,
     anchor: Option<Point>,
     pointer: Point,
     anchor_screen: Point,
-    resources: &PaintResources,
+    resources: &mut PaintResources,
 ) -> Result<(), OcrError> {
     unsafe {
         let mut paint = PAINTSTRUCT::default();
@@ -416,7 +430,7 @@ fn paint_selection(
                 rect.top,
                 rect.right - rect.left,
                 rect.bottom - rect.top,
-                Some(bitmap),
+                Some(handles.memory),
                 rect.left,
                 rect.top,
                 SRCCOPY,
@@ -487,7 +501,15 @@ fn paint_selection(
                     return Err(OcrError::Backend("无法绘制框选遮罩".into()));
                 }
             }
-            if let Some(mut border) = selected
+            let hint_rect = paint_hint_background(
+                dc,
+                handles,
+                desktop,
+                anchor.map(|start| (start, pointer)),
+                anchor_screen,
+                resources,
+            )?;
+            if let Some(border) = selected
                 && border.right > border.left
                 && border.bottom > border.top
             {
@@ -497,17 +519,21 @@ fn paint_selection(
                     right: border.right + 2,
                     bottom: border.bottom + 2,
                 };
-                FrameRect(dc, &outer, resources.white);
-                for _ in 0..2 {
-                    FrameRect(dc, &border, resources.brand);
-                    border.left += 1;
-                    border.top += 1;
-                    border.right -= 1;
-                    border.bottom -= 1;
-                    if border.right <= border.left || border.bottom <= border.top {
-                        break;
-                    }
-                }
+                let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                let old_pen = SelectObject(dc, resources.outer_pen.into());
+                let _ = RoundRect(dc, outer.left, outer.top, outer.right, outer.bottom, 8, 8);
+                SelectObject(dc, resources.border_pen.into());
+                let _ = RoundRect(
+                    dc,
+                    border.left + 1,
+                    border.top + 1,
+                    border.right,
+                    border.bottom,
+                    4,
+                    4,
+                );
+                SelectObject(dc, old_pen);
+                SelectObject(dc, old_brush);
                 let r = selected.unwrap_or_default();
                 for (x, y) in [
                     (r.left, r.top),
@@ -569,60 +595,19 @@ fn paint_selection(
                 );
             }
             SelectObject(dc, resources.font.into());
-            let hint = "拖动鼠标框选要识别的文字 · 松开识别 · Esc 或 右键 取消";
-            let mut extent = text_extent(dc, hint, resources);
-            extent.1 = extent.1.max(resources.scaled(34));
-            let monitor = MonitorFromPoint(
-                POINT {
-                    x: anchor_screen.x,
-                    y: anchor_screen.y,
-                },
-                MONITOR_DEFAULTTONEAREST,
+            let mut hint_text: Vec<u16> = HINT_TEXT.encode_utf16().collect();
+            let mut hint_bounds = RECT {
+                left: hint_rect.left,
+                top: hint_rect.top,
+                right: hint_rect.right,
+                bottom: hint_rect.bottom,
+            };
+            DrawTextW(
+                dc,
+                &mut hint_text,
+                &mut hint_bounds,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let monitor_rect = if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                RECT {
-                    left: info.rcMonitor.left - desktop.origin.x,
-                    top: info.rcMonitor.top - desktop.origin.y,
-                    right: info.rcMonitor.right - desktop.origin.x,
-                    bottom: info.rcMonitor.bottom - desktop.origin.y,
-                }
-            } else {
-                full
-            };
-            let hint_width = extent.0.min(monitor_rect.right - monitor_rect.left);
-            let left =
-                monitor_rect.left + (monitor_rect.right - monitor_rect.left - hint_width) / 2;
-            let overlaps = |r: RECT, top| {
-                r.left < left + hint_width
-                    && r.right > left
-                    && r.top < top + extent.1
-                    && r.bottom > top
-            };
-            let mut top = monitor_rect.top + resources.scaled(16);
-            if selected.is_some_and(|r| overlaps(r, top)) {
-                // 选区碰到顶部提示时将提示移到底部，仍会被原始截图覆盖恢复。
-                top = (monitor_rect.bottom - extent.1 - resources.scaled(16)).max(monitor_rect.top);
-            }
-            // 全高选区上下都无空位时暂不画提示，避免盖住要识别的内容。
-            if !selected.is_some_and(|r| overlaps(r, top)) {
-                draw_label(
-                    dc,
-                    hint,
-                    RECT {
-                        left,
-                        top,
-                        right: left + hint_width,
-                        bottom: top + extent.1,
-                    },
-                    resources,
-                    extent.1 / 2,
-                    false,
-                );
-            }
             SetTextColor(dc, old_color);
             SetBkMode(dc, BACKGROUND_MODE(old_mode as u32));
             SelectObject(dc, old_font);
@@ -681,5 +666,94 @@ unsafe fn draw_label(
             &mut rect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
+    }
+}
+
+fn paint_hint_background(
+    dc: HDC,
+    handles: &CaptureHandles,
+    desktop: ScreenBounds,
+    selection: Option<(Point, Point)>,
+    anchor_screen: Point,
+    resources: &mut PaintResources,
+) -> Result<HintRect, OcrError> {
+    unsafe {
+        let previous = SelectObject(dc, resources.font.into());
+        let mut extent = text_extent(dc, HINT_TEXT, resources);
+        SelectObject(dc, previous);
+        extent.1 = extent.1.max(resources.scaled(34));
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: anchor_screen.x,
+                y: anchor_screen.y,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let screen = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            HintRect {
+                left: info.rcMonitor.left - desktop.origin.x,
+                top: info.rcMonitor.top - desktop.origin.y,
+                right: info.rcMonitor.right - desktop.origin.x,
+                bottom: info.rcMonitor.bottom - desktop.origin.y,
+            }
+        } else {
+            HintRect {
+                left: 0,
+                top: 0,
+                right: desktop.width,
+                bottom: desktop.height,
+            }
+        };
+        let rect = hint_placement(screen, selection, extent, resources.scaled(16));
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        let bitmap = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // 8px是逻辑像素，按锚点屏DPI换成物理sigma；只读原截图，绝不采样已画的窗口。
+        let sigma = resources.scaled(8) as u32;
+        let pixels = resources.hints.render(
+            handles.pixels(),
+            ScreenBounds {
+                origin: Point::default(),
+                ..desktop
+            },
+            rect,
+            selection,
+            sigma,
+        )?;
+        // 直接传送缓存像素，不随鼠标移动创建DC、位图或区域句柄。
+        if StretchDIBits(
+            dc,
+            rect.left,
+            rect.top,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
+            Some(pixels.as_ptr().cast()),
+            &bitmap,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        ) <= 0
+        {
+            return Err(OcrError::Backend("无法绘制提示背景".into()));
+        }
+        Ok(rect)
     }
 }
