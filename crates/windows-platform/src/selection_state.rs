@@ -72,6 +72,7 @@ impl SelectionState {
     pub(crate) fn result(&self) -> Option<SelectionRect> {
         self.candidate
     }
+    #[cfg(windows)]
     pub(crate) fn outline(&self) -> Option<SelectionRect> {
         if self.phase != Phase::Dragging {
             return None;
