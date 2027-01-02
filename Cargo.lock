@@ -3406,11 +3406,11 @@ dependencies = [
 
 [[package]]
 name = "tianruo-core"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "tianruo-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arboard",
  "ed25519-dalek",
@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "tianruo-onnx"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ort",
  "tianruo-core",
@@ -3441,7 +3441,7 @@ dependencies = [
 
 [[package]]
 name = "tianruo-paddle-ocr"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "evaluator",
  "image",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "tianruo-table-recognition"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "rust_xlsxwriter",
@@ -3464,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "tianruo-translate"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "md-5",
  "serde_json",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "tianruo-windows-platform"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "tianruo-core",
  "tianruo-translate",
