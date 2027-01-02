@@ -60,7 +60,7 @@ Section "主程序" SEC_MAIN
   ; 清理旧版本放在 TianruoOCR 子目录里的开始菜单快捷方式，避免升级后出现重复入口。
   Delete "$SMPROGRAMS\TianruoOCR\${ShortcutName}"
   Delete "$SMPROGRAMS\TianruoOCR\${UninstallShortcutName}"
-  RMDir /r "$SMPROGRAMS\TianruoOCR"
+  RMDir "$SMPROGRAMS\TianruoOCR"
 
   CreateShortcut "$SMPROGRAMS\${ShortcutName}" "$INSTDIR\tianruo-desktop.exe" "" "$INSTDIR\tianruo-ocr.ico" 0
   CreateShortcut "$SMPROGRAMS\${UninstallShortcutName}" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
@@ -109,7 +109,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${UninstallShortcutName}"
   Delete "$SMPROGRAMS\TianruoOCR\${ShortcutName}"
   Delete "$SMPROGRAMS\TianruoOCR\${UninstallShortcutName}"
-  RMDir /r "$SMPROGRAMS\TianruoOCR"
+  RMDir "$SMPROGRAMS\TianruoOCR"
 
   Delete "$INSTDIR\tianruo-desktop.exe"
   Delete "$INSTDIR\tianruo-ocr.ico"

@@ -58,10 +58,12 @@ class InstallerShortcutTests(unittest.TestCase):
         self.assertIn('Delete "$DESKTOP\\${ShortcutName}"', uninstall)
         self.assertIn('Delete "$SMPROGRAMS\\${ShortcutName}"', uninstall)
         self.assertIn('Delete "$SMPROGRAMS\\${UninstallShortcutName}"', uninstall)
-        self.assertIn('RMDir /r "$SMPROGRAMS\\TianruoOCR"', uninstall)
+        self.assertIn('RMDir "$SMPROGRAMS\\TianruoOCR"', uninstall)
+        self.assertNotIn('RMDir /r "$SMPROGRAMS\\TianruoOCR"', uninstall)
 
     def test_install_cleans_legacy_start_menu_folder(self) -> None:
-        self.assertIn('RMDir /r "$SMPROGRAMS\\TianruoOCR"', self.text)
+        self.assertIn('RMDir "$SMPROGRAMS\\TianruoOCR"', self.text)
+        self.assertNotIn('RMDir /r "$SMPROGRAMS\\TianruoOCR"', self.text)
         self.assertNotIn('CreateShortcut "$SMPROGRAMS\\TianruoOCR\\', self.text)
 
     def test_referenced_installer_icon_exists(self) -> None:
