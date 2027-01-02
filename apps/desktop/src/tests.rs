@@ -211,6 +211,12 @@ fn find_bar_shows_count_and_not_found_without_losing_focus() {
         .set_text_value_accesskit("不存在");
     harness.run();
     harness.get_by_label("未找到");
+    assert!(
+        harness
+            .get_by_label("查找下一处")
+            .accesskit_node()
+            .is_disabled()
+    );
     assert!(harness.get_by_label("替换").accesskit_node().is_disabled());
     assert!(
         harness
@@ -267,6 +273,58 @@ fn search_enter_shift_enter_and_escape_work_from_query_field() {
             .is_focused(),
         "Esc 关闭查找栏后应把焦点还给编辑器"
     );
+}
+
+#[test]
+fn escape_goes_to_settings_modal_before_underlying_search_bar() {
+    let mut app = Desktop {
+        text: "查找目标".into(),
+        ..Default::default()
+    };
+    app.search.open = true;
+    app.open_settings();
+    app.settings_draft.auto_copy = !app.settings.auto_copy;
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    // 第一次 Esc 必须落在最上层设置模态：进入放弃确认，底层查找栏保持原样。
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    harness.get_by_label("放弃未保存的修改？");
+    assert!(
+        harness.state().search.open,
+        "模态打开时底层编辑器不得吞掉 Esc 或关闭查找栏"
+    );
+    // 第二次 Esc 取消确认条，仍不应影响查找栏或被遮住的编辑器。
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("放弃未保存的修改？").is_none());
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert!(harness.state().search.open);
+}
+
+#[test]
+fn clean_settings_enter_in_directory_does_not_save() {
+    let file = ModalFile::new("clean-enter");
+    let mut app = Desktop {
+        settings_save_path: Some(file.0.clone()),
+        ..Default::default()
+    };
+    app.open_settings();
+    let mut harness = harness_for(app);
+    harness.run();
+    harness
+        .get_all_by_label("模型目录")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::TextInput)
+        .unwrap()
+        .click();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(!file.0.exists(), "干净状态回车不应绕过禁用的保存按钮写盘");
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert!(harness.state().settings_status.is_none());
+    harness.get_by_label("设置已与保存值同步");
 }
 
 #[test]
@@ -1045,6 +1103,11 @@ fn history_load_closes_overlay_on_non_wide_breakpoints() {
         );
         h.get_by_label("已载入编辑");
         h.get_by_label("编辑工作区");
+        assert!(
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .is_focused(),
+            "{width}: 载入后关闭抽屉应把焦点交还编辑器"
+        );
     }
 }
 
@@ -1197,6 +1260,10 @@ fn settings_cancel_discards_draft_and_save_persists() {
     harness.run();
     assert_eq!(harness.state().layer, state::Layer::Settings);
     harness.get_by_label("放弃未保存的修改？");
+    assert!(
+        harness.get_by_label("继续编辑").is_focused(),
+        "确认条出现时焦点应落在安全的“继续编辑”"
+    );
     harness.get_by_label("继续编辑").click();
     harness.run();
     assert_eq!(harness.state().layer, state::Layer::Settings);
@@ -1291,6 +1358,44 @@ fn secret_only_change_marks_settings_dirty_and_requires_explicit_discard() {
 }
 
 #[test]
+fn settings_discard_confirmation_fits_minimum_window() {
+    let mut app = Desktop::default();
+    app.open_settings();
+    app.settings_draft.auto_copy = !app.settings.auto_copy;
+    let mut harness = harness_for(app);
+    let size = egui::vec2(420.0, 360.0);
+    harness.set_size(size);
+    harness.run();
+    harness.get_by_label("取消").click();
+    harness.run();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for label in ["放弃未保存的修改？", "继续编辑", "放弃修改"] {
+        let rect = harness.get_by_label(label).rect();
+        assert!(
+            viewport.contains_rect(rect),
+            "{label} 超出最小窗口：{rect:?}"
+        );
+    }
+    assert!(harness.get_by_label("继续编辑").is_focused());
+    harness.get_by_label("继续编辑").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert_eq!(
+        harness.state().settings_draft.auto_copy,
+        !harness.state().settings.auto_copy
+    );
+    harness.get_by_label("有未保存的修改");
+    // 确认条显示期间继续编辑任意字段，确认条应收起并回到未保存状态。
+    harness.get_by_label("取消").click();
+    harness.run();
+    harness.get_by_label("放弃未保存的修改？");
+    harness.get_by_label("模型档位 轻量 tiny").click();
+    harness.run();
+    assert!(harness.query_by_label("放弃未保存的修改？").is_none());
+    harness.get_by_label("有未保存的修改");
+}
+
+#[test]
 fn import_from_settings_preserves_dirty_draft_and_returns_to_settings() {
     let mut app = Desktop::default();
     app.open_settings();
@@ -1320,6 +1425,51 @@ fn import_from_settings_preserves_dirty_draft_and_returns_to_settings() {
     harness.get_by_label("取消").click();
     harness.run();
     harness.get_by_label("放弃未保存的修改？");
+}
+
+#[test]
+fn import_from_settings_applies_and_returns_to_settings_with_draft() {
+    let xml = ModalFile::new("legacy-sub");
+    std::fs::write(
+        &xml.0,
+        "<configuration><OCR2><add key='maxSideLen' value='0'/></OCR2></configuration>",
+    )
+    .unwrap();
+    let mut app = Desktop::from_engine(false, Ok(stub_engine(|_| unreachable!())));
+    app.open_settings();
+    app.settings_draft.auto_copy = !app.settings.auto_copy;
+    let mut harness = harness_for(app);
+    harness.run();
+    harness
+        .get_by_label("从旧版天若 OCR 导入检测参数…")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("从旧版天若 OCR 导入检测参数…").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Import);
+    harness.state_mut().legacy_path = xml.0.to_string_lossy().into_owned();
+    harness.run();
+    harness.get_by_label("读取并预览").click();
+    for _ in 0..200 {
+        harness.run();
+        if harness.state().legacy_preview.config.is_some() {
+            break;
+        }
+        thread::yield_now();
+    }
+    harness.get_by_label("已解析 1 项检测参数");
+    harness.get_by_label("应用到当前会话").click();
+    harness.run();
+    // 应用成功只影响当前引擎参数，并返回设置；草稿与引擎参数各自保留。
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert_eq!(
+        harness.state().settings_draft.auto_copy,
+        !harness.state().settings.auto_copy
+    );
+    harness.get_by_label("有未保存的修改");
+    let engine = harness.state().engine.as_ref().expect("引擎应保持就绪");
+    assert_eq!(engine.options.det_limit_side_len, 4000);
+    harness.get_by_label("旧版参数已应用到当前会话");
 }
 
 #[test]
@@ -1492,6 +1642,7 @@ fn settings_modal_respects_window_breakpoint_and_narrow_footer_bounds() {
         let mut harness = harness_for(app);
         harness.set_size(size);
         harness.run();
+        harness.run();
         let outer = harness
             .ctx
             .memory(|memory| memory.area_rect(egui::Id::unique("settings_modal")))
@@ -1502,6 +1653,10 @@ fn settings_modal_respects_window_breakpoint_and_narrow_footer_bounds() {
             "外框宽度：{outer:?}"
         );
         assert!(outer.left() >= theme::SPACE_3 && outer.right() <= size.x - theme::SPACE_3);
+        assert!(
+            outer.top() >= 0.0 && outer.bottom() <= size.y,
+            "模态不应超出视口：outer={outer:?}, size={size:?}"
+        );
         let input = harness
             .get_all_by_label("模型目录")
             .find(|node| node.accesskit_node().role() == egui::accesskit::Role::TextInput)
@@ -1607,7 +1762,7 @@ fn settings_save_feedback_stays_visible_at_scrolled_narrow_footer() {
             // 长错误继续留在正文，不能改变底栏的高度或按钮位置。
             status.push_str(&"详细写入错误。".repeat(200));
             harness.run();
-            "保存失败，请查看上方原因"
+            "保存失败，详情见正文"
         } else {
             assert!(harness.state().settings.auto_copy);
             assert!(
@@ -1777,6 +1932,10 @@ fn settings_escape_requires_confirmation_and_save_failure_does_not_apply() {
     harness.run();
     assert_eq!(harness.state().layer, state::Layer::Settings);
     assert!(harness.query_by_label("放弃未保存的修改？").is_none());
+    assert!(
+        harness.get_by_label("取消").is_focused(),
+        "退出确认条后焦点应回到“取消”，避免键盘焦点悬空"
+    );
     harness.key_press(egui::Key::Escape);
     harness.run();
     harness.get_by_label("放弃修改").click();
@@ -3467,4 +3626,31 @@ fn find_from_compare_returns_to_editor_and_opens_search() {
     assert!(h.state().search.open);
     h.get_by_role(egui::accesskit::Role::MultilineTextInput);
     h.get_by_label("查找");
+}
+
+#[cfg(windows)]
+#[test]
+fn installer_exit_sets_shell_exit_before_requesting_close() {
+    let mut app = Desktop::default();
+    let ctx = egui::Context::default();
+    app.request_installer_exit(&ctx);
+    // 必须先置位退出，随后发送的 Close 才不会被托盘改写为 Hide + CancelClose。
+    assert!(app.shell.is_exiting());
+    assert_eq!(
+        app.update_status.as_deref(),
+        Some("更新安装程序已启动，应用即将关闭")
+    );
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let root = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .expect("根视口输出应存在");
+    assert!(
+        root.commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Close)),
+        "安装交接后必须向根视口发送关闭请求：{:?}",
+        root.commands
+    );
 }

@@ -82,8 +82,10 @@ pub(super) fn modal<A: Copy>(
             });
             ui.separator();
             // 为标题、两行底栏及外侧留白预留高度。
-            let height = (screen.height() - SPACE_6 - BTN_MD - SPACE_8 * 2.0 - BTN_MD - SPACE_6)
-                .max(SPACE_6);
+            // 紧凑窗底栏是两行（状态 + 按钮），比单行多约 27px，必须一并扣除，
+            // 否则 420×360 下整个模态会高出视口约 11px、顶部圆角被裁掉。
+            let chrome = if compact { 203.0 } else { 176.0 };
+            let height = (screen.height() - chrome).max(SPACE_6);
             action.or_else(|| contents(ui, compact, height))
         });
     if response.is_top_modal
@@ -108,7 +110,11 @@ pub(super) fn footer<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) 
     egui::Frame::new()
         .fill(N25)
         .inner_margin(egui::Margin::symmetric(SPACE_5 as i8, SPACE_3 as i8))
-        .show(ui, contents)
+        .show(ui, |ui| {
+            // 底栏最多两行按钮高度；限制可用高度，防止内部右对齐布局把整条底栏撑高。
+            ui.set_max_height(BTN_LG * 2.0);
+            contents(ui)
+        })
         .inner
 }
 
@@ -506,52 +512,143 @@ pub fn show(
             // 密钥草稿也属于未保存修改；只改密钥时底栏不能仍显示“已同步”。
             let dirty = draft.dirty(saved) || !secret.input.is_empty() || secret.clear;
             footer(ui, |ui| {
+                let confirm_focus_id = ui.make_persistent_id("settings_confirm_autofocus");
+                // 桌面宽度用单行（状态 + 右对齐按钮）；紧凑窗固定为两行（状态一行、按钮一行），
+                // 每行显式固定高度，避免 with_layout 占用剩余高度把底栏撑高。
+                let single_row = !compact;
                 if confirm_discard {
                     // 脏状态下取消/Esc 先进入确认条，避免误触丢失多处设置。
-                    ui.colored_label(WARN_FG, "放弃未保存的修改？");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::button(
-                            ui,
-                            "放弃修改",
-                            widgets::ButtonKind::Danger,
-                            widgets::ButtonSize::Md,
-                        )
-                        .clicked()
-                        {
-                            action = Some(DiscardChanges);
-                        }
-                        if widgets::secondary_button(ui, "继续编辑").clicked() {
-                            action = Some(KeepEditing);
-                        }
-                    });
+                    if single_row {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), BTN_LG),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.colored_label(WARN_FG, "放弃未保存的修改？");
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| confirm_buttons(ui, &mut action, confirm_focus_id),
+                                );
+                            },
+                        );
+                    } else {
+                        ui.colored_label(WARN_FG, "放弃未保存的修改？");
+                        ui.add_space(SPACE_1);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), BTN_LG),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| confirm_buttons(ui, &mut action, confirm_focus_id),
+                        );
+                    }
                     return;
                 }
+                // 离开确认条后的第一帧把焦点交还“取消”，键盘用户不会失去位置。
+                let returned_from_confirm = ui.data_mut(|data| {
+                    let was = data
+                        .get_persisted::<bool>(confirm_focus_id)
+                        .unwrap_or(false);
+                    data.insert_persisted(confirm_focus_id, false);
+                    was
+                });
                 // 仅将有界的短反馈放到底栏，长错误不能挤走下一行按钮。
                 let (color, message) = match status {
                     Some(message) if message.starts_with("已保存") => (SUCCESS_FG, message),
                     Some(message) if message.starts_with("保存设置失败：") => {
-                        (DANGER_FG, "保存失败，请查看上方原因")
+                        (DANGER_FG, "保存失败，详情见正文")
                     }
                     _ if !errors.is_empty() => (DANGER_FG, "请检查标出的设置项"),
                     _ if dirty => (WARN_FG, "有未保存的修改"),
                     _ => (TEXT_TERTIARY, "设置已与保存值同步"),
                 };
-                ui.colored_label(color, message);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(dirty, |ui| {
-                        if widgets::primary_button(ui, "保存设置").clicked() {
-                            action = Some(Save);
-                        }
-                    });
-                    if widgets::secondary_button(ui, "取消").clicked() {
-                        action = Some(Cancel);
-                    }
-                    if widgets::ghost_button(ui, "恢复默认").clicked() {
-                        action = Some(Reset);
-                    }
-                });
+                if single_row {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), BTN_LG),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.colored_label(color, message);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    normal_footer_buttons(
+                                        ui,
+                                        &mut action,
+                                        dirty,
+                                        returned_from_confirm,
+                                    );
+                                },
+                            );
+                        },
+                    );
+                } else {
+                    // 极窄窗（低于支持的最小宽度）：状态单独一行、按钮右对齐下一行。
+                    ui.colored_label(color, message);
+                    ui.add_space(SPACE_1);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), BTN_LG),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            normal_footer_buttons(ui, &mut action, dirty, returned_from_confirm);
+                        },
+                    );
+                }
             });
             action
         },
     )
+}
+
+/// 确认条按钮组；调用方负责把 `ui` 布局设为右到左。
+fn confirm_buttons(
+    ui: &mut egui::Ui,
+    action: &mut Option<SettingsModalAction>,
+    confirm_focus_id: egui::Id,
+) {
+    if widgets::button(
+        ui,
+        "放弃修改",
+        widgets::ButtonKind::Danger,
+        widgets::ButtonSize::Md,
+    )
+    .clicked()
+    {
+        *action = Some(SettingsModalAction::DiscardChanges);
+    }
+    let keep_editing = widgets::secondary_button(ui, "继续编辑");
+    // 确认条首次出现时把焦点交给安全的“继续编辑”，避免焦点悬空或误触放弃。
+    let first_frame = ui.data_mut(|data| {
+        !data
+            .get_persisted::<bool>(confirm_focus_id)
+            .unwrap_or(false)
+    });
+    if first_frame {
+        keep_editing.request_focus();
+    }
+    ui.data_mut(|data| {
+        data.insert_persisted(confirm_focus_id, true);
+    });
+    if keep_editing.clicked() {
+        *action = Some(SettingsModalAction::KeepEditing);
+    }
+}
+
+/// 正常底栏按钮组；调用方负责把 `ui` 布局设为右到左。
+fn normal_footer_buttons(
+    ui: &mut egui::Ui,
+    action: &mut Option<SettingsModalAction>,
+    dirty: bool,
+    returned_from_confirm: bool,
+) {
+    // 显式禁用态不叠加 disabled_alpha，保持禁用文字/边框清晰可辨。
+    if widgets::primary_button_enabled(ui, "保存设置", dirty).clicked() {
+        *action = Some(SettingsModalAction::Save);
+    }
+    let cancel = widgets::secondary_button(ui, "取消");
+    if returned_from_confirm {
+        cancel.request_focus();
+    }
+    if cancel.clicked() {
+        *action = Some(SettingsModalAction::Cancel);
+    }
+    if widgets::ghost_button(ui, "恢复默认").clicked() {
+        *action = Some(SettingsModalAction::Reset);
+    }
 }

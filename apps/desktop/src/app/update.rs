@@ -82,13 +82,7 @@ impl Desktop {
                 Ok(Ok(installer)) => {
                     self.update_download = None;
                     match launch_installer_handoff(&installer) {
-                        Ok(()) => {
-                            // 安装脚本会等待桌面进程退出；必须先关闭托盘的“关闭即隐藏”拦截，
-                            // 否则 Close 请求会被 CancelClose 截下，更新安装永远等不到进程结束。
-                            self.shell.begin_exit();
-                            self.update_status = Some("更新安装程序已启动，应用即将关闭".into());
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                        Ok(()) => self.request_installer_exit(ctx),
                         Err(error) => {
                             self.update_status = Some(format!("无法启动更新安装程序：{error}"));
                         }
@@ -105,6 +99,14 @@ impl Desktop {
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
             }
         }
+    }
+
+    /// 安装交接成功后请求退出：先关闭托盘的“关闭即隐藏”拦截，再发送关闭请求。
+    pub(crate) fn request_installer_exit(&mut self, ctx: &egui::Context) {
+        // 安装脚本会等待桌面进程退出；若先发送 Close，会被托盘以 CancelClose 截下并隐藏。
+        self.shell.begin_exit();
+        self.update_status = Some("更新安装程序已启动，应用即将关闭".into());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     pub(crate) fn handle_update_action(&mut self, action: SettingsModalAction) -> bool {

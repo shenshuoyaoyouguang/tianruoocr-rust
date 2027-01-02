@@ -264,6 +264,7 @@ impl Desktop {
                     self.retry_path = None;
                     self.search = editor::Search::default();
                     self.reset_editor = true;
+                    self.focus_editor = true;
                     self.editor_open = true;
                     self.invalidate_translation();
                     self.toast.show("已载入编辑");
@@ -367,7 +368,8 @@ impl Desktop {
         let restart_required = settings_restart_required(&self.settings, &self.settings_draft);
         self.settings_errors = self.settings_draft.validate().err().unwrap_or_default();
         if !self.settings_errors.is_empty() {
-            self.settings_status = Some("请检查下方标出的设置项".into());
+            // 字段错误已就地展示，底栏据 errors 显示统一文案；不再往正文顶部塞重复提示。
+            self.settings_status = None;
             return;
         }
         if let Err(error) = self.apply_secret_change() {

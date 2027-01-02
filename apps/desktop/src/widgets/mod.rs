@@ -16,8 +16,8 @@ pub mod tooltip;
 pub use banner::{AlertBanner, BannerAction, BannerKind, BannerOutcome, alert_banner};
 #[allow(unused_imports)] // T03B/T07B 消费这些公共入口。
 pub use button::{
-    ButtonKind, ButtonSize, button, ghost_button, icon_button, primary_button, secondary_button,
-    toggle_button,
+    ButtonKind, ButtonSize, button, ghost_button, icon_button, primary_button,
+    primary_button_enabled, secondary_button, toggle_button,
 };
 #[allow(unused_imports)] // T07B 消费这些公共入口。
 pub use form::{

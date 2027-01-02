@@ -109,10 +109,24 @@ impl Search {
         if total == 0 { (0, 0) } else { (current, total) }
     }
 
+    /// 顺序查找：从当前选区末尾继续；替换后推进和纯光标位置沿用该语义。
     fn next(&mut self, text: &str) -> Option<CCursorRange> {
         let start = self.selected.map_or(0, |range| {
             byte_index_from_char_index(text, range.as_sorted_char_range().end).0
         });
+        self.find(text, start)
+    }
+
+    /// 从查找框触发的“下一处”：只有当前选区确实等于查找词时才把它当起点；
+    /// 改查询词后残留的旧选区不能让第一次 Enter 跳到第二处，必须从头开始找。
+    fn next_after_match(&mut self, text: &str) -> Option<CCursorRange> {
+        let start = if self.selection_matches(text) {
+            self.selected.map_or(0, |range| {
+                byte_index_from_char_index(text, range.as_sorted_char_range().end).0
+            })
+        } else {
+            0
+        };
         self.find(text, start)
     }
 }
@@ -154,9 +168,12 @@ impl Desktop {
         let mut selection = None;
         let mut keep_query_focus = false;
         let mut close_search = false;
+        // 设置/导入模态打开时，底层编辑器仍在绘制但不能抢走模态的 Esc/Enter。
+        let accepts_keys = self.layer == crate::state::Layer::None;
         if self.search.open {
-            close_search =
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            close_search = accepts_keys
+                && ui
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             egui::Frame::new()
                 .fill(theme::N25)
                 .inner_margin(egui::Margin::same(theme::SPACE_2 as i8))
@@ -165,7 +182,7 @@ impl Desktop {
                     ui.horizontal_wrapped(|ui| {
                         let query_id = ui.make_persistent_id("search_query_input");
                         // 在输入框消费按键前处理 Enter，焦点留在查找框内，便于连续按 Enter 跳转。
-                        if ui.memory(|memory| memory.has_focus(query_id)) {
+                        if accepts_keys && ui.memory(|memory| memory.has_focus(query_id)) {
                             if ui.input_mut(|input| {
                                 input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
                             }) {
@@ -174,7 +191,7 @@ impl Desktop {
                             } else if ui.input_mut(|input| {
                                 input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                             }) {
-                                selection = self.search.next(&self.text);
+                                selection = self.search.next_after_match(&self.text);
                                 keep_query_focus = true;
                             }
                         }
@@ -244,7 +261,7 @@ impl Desktop {
                         ui.add_enabled_ui(can_replace, |ui| {
                             if button(ui, "查找下一处", ButtonKind::Ghost, ButtonSize::Sm).clicked()
                             {
-                                selection = self.search.next(&self.text);
+                                selection = self.search.next_after_match(&self.text);
                             }
                             if button(ui, "替换", ButtonKind::Ghost, ButtonSize::Sm).clicked() {
                                 selection = self.replace(false);
@@ -314,6 +331,10 @@ impl Desktop {
                 output.response.request_focus();
             } else if let Some(range) = output.cursor_range {
                 self.search.selected = Some(range);
+            }
+            // 抽屉“载入编辑”后按钮消失，主动把焦点交给编辑器，键盘用户可继续输入。
+            if std::mem::take(&mut self.focus_editor) {
+                output.response.request_focus();
             }
         });
     }
@@ -431,6 +452,35 @@ mod tests {
         app.merge_text();
         assert_eq!(app.text, "天若");
         assert_eq!(app.pending, None);
+    }
+
+    #[test]
+    fn next_ignores_stale_selection_after_query_change_and_previous_wraps() {
+        let text = "甲 乙 甲 丙 甲 乙 甲";
+        let mut search = Search {
+            query: "甲 乙 甲".into(),
+            ..Default::default()
+        };
+        let stale = search.next(text).unwrap();
+        assert_eq!(stale.as_sorted_char_range().start.0, 0);
+        // 查询词变化后 reset 清除了选中状态，但编辑器可能把旧光标选区写回 selected。
+        search.query = "乙 甲".into();
+        search.reset();
+        search.selected = Some(stale);
+        assert!(!search.selection_matches(text));
+        let next = search.next_after_match(text).unwrap();
+        assert_eq!(next.as_sorted_char_range().start.0, 2, "应从第一处重新查找");
+        assert_eq!(search.count(text), (1, 2));
+
+        // 反向查找：无选区时从最后一处开始，向前逐处移动，越过第一处后回绕到末尾。
+        search.query = "甲".into();
+        search.reset();
+        let chars = |range: CCursorRange| range.as_sorted_char_range().start.0;
+        assert_eq!(chars(search.previous(text).unwrap()), 12);
+        assert_eq!(search.count(text), (4, 4));
+        assert_eq!(chars(search.previous(text).unwrap()), 8);
+        search.selected = Some(CCursorRange::two(CCursor::new(0), CCursor::new(1)));
+        assert_eq!(chars(search.previous(text).unwrap()), 12);
     }
 
     #[test]

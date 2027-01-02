@@ -76,7 +76,12 @@ impl Desktop {
                         self.settings_discard_confirm = false;
                         self.close_layer();
                     }
-                    Some(SettingsModalAction::Save) => self.save_settings(),
+                    Some(SettingsModalAction::Save) => {
+                        // 输入框回车也会发出 Save；干净状态与禁用的保存按钮保持一致，不写盘。
+                        if self.settings_dirty() {
+                            self.save_settings();
+                        }
+                    }
                     Some(SettingsModalAction::Reset) => {
                         self.settings_draft = settings::Settings::default();
                         self.settings_secret = panels::settings_modal::SecretDraft {

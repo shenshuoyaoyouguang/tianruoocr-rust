@@ -78,6 +78,13 @@ impl Shortcut {
     }
 }
 
+/// 窗口关闭请求是否应被托盘拦截为“隐藏到托盘”：
+/// 没有托盘、已经进入退出流程（例如更新安装交接）或并未请求关闭时都不拦截。
+#[cfg(windows)]
+fn should_hide_on_close(tray_present: bool, exiting: bool, close_requested: bool) -> bool {
+    tray_present && !exiting && close_requested
+}
+
 #[derive(Debug, PartialEq)]
 enum Action {
     Show,
@@ -106,7 +113,10 @@ fn route(
 
 #[cfg(windows)]
 mod native {
-    use super::{Action, Shortcut, hotkey_setting, icon_bytes, icon_size, menu_model, route};
+    use super::{
+        Action, Shortcut, hotkey_setting, icon_bytes, icon_size, menu_model, route,
+        should_hide_on_close,
+    };
     use crate::{Desktop, capture::Capture};
     use eframe::egui::{self, ViewportCommand};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -236,6 +246,11 @@ mod native {
             self.exiting = true;
         }
 
+        #[cfg(test)]
+        pub fn is_exiting(&self) -> bool {
+            self.exiting
+        }
+
         pub fn capture_label(&self) -> String {
             match &self.hotkey {
                 Some(hotkey) => format!("截图识别 ({})", hotkey.name),
@@ -302,7 +317,11 @@ mod native {
                 }
             }
             let menu = MenuEvent::receiver().try_iter().map(|event| event.id.0);
-            let close = shell.tray.is_some() && ctx.input(|i| i.viewport().close_requested());
+            let close = should_hide_on_close(
+                shell.tray.is_some(),
+                shell.exiting,
+                ctx.input(|i| i.viewport().close_requested()),
+            );
             match route(menu, close, capture) {
                 Some(Action::Exit) => {
                     shell.exiting = true;
@@ -342,10 +361,22 @@ mod native {
         #[test]
         fn begin_exit_prevents_tray_from_treating_close_as_hide() {
             let mut shell = Shell::default();
-            assert!(!shell.exiting);
+            // 普通关闭：有托盘时仍隐藏到托盘。
+            assert!(should_hide_on_close(true, shell.exiting, true));
+            assert_eq!(
+                route(std::iter::empty::<&str>(), true, false),
+                Some(Action::Hide)
+            );
+            // 更新安装交接：置位退出后，同一关闭请求不再被拦截，route 也不会得到 Hide。
             shell.begin_exit();
-            assert!(shell.exiting);
-            // poll_shell 在 exiting 为 true 时直接返回，不再进入 close -> Hide + CancelClose 分支。
+            assert!(!should_hide_on_close(true, shell.exiting, true));
+            assert_eq!(route(std::iter::empty::<&str>(), false, false), None);
+            // 没有托盘时不拦截；截图快捷键事件不受影响。
+            assert!(!should_hide_on_close(false, false, true));
+            assert_eq!(
+                route(std::iter::empty::<&str>(), false, true),
+                Some(Action::Capture)
+            );
         }
 
         #[test]

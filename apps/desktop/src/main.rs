@@ -86,6 +86,8 @@ struct Desktop {
     pending: Option<Generation>,
     text: String,
     reset_editor: bool,
+    /// 历史载入等操作后，下一帧把键盘焦点交还给编辑器。
+    focus_editor: bool,
     history: VecDeque<HistoryEntry>,
     show_history: bool,
     hovering_files: bool,
@@ -182,6 +184,7 @@ impl Default for Desktop {
             pending: None,
             text: String::new(),
             reset_editor: false,
+            focus_editor: false,
             history: VecDeque::new(),
             show_history: false,
             hovering_files: false,

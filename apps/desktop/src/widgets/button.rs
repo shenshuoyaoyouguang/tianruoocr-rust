@@ -23,6 +23,19 @@ pub enum ButtonSize {
 /// 绘制语义按钮；继承父级禁用状态，返回原生点击与焦点响应。
 #[allow(dead_code)] // T03B/T04B/T07B 消费。
 pub fn button(ui: &mut Ui, label: &str, kind: ButtonKind, size: ButtonSize) -> Response {
+    button_with_enabled(ui, label, kind, size, true)
+}
+
+/// 以显式 enabled 绘制按钮，不依赖 `Ui::disable()` 的整体透明度。
+/// 供“按钮在可用时也保持清晰禁用样式”的场景使用（例如设置底栏的保存按钮）。
+fn button_with_enabled(
+    ui: &mut Ui,
+    label: &str,
+    kind: ButtonKind,
+    size: ButtonSize,
+    enabled: bool,
+) -> Response {
+    let enabled = enabled && ui.is_enabled();
     let height = match size {
         ButtonSize::Lg => BTN_LG,
         ButtonSize::Md => BTN_MD,
@@ -32,12 +45,17 @@ pub fn button(ui: &mut Ui, label: &str, kind: ButtonKind, size: ButtonSize) -> R
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, TEXT_PRIMARY);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new((galley.size().x + SPACE_6).max(BTN_MD), height),
-        egui::Sense::click(),
+        sense,
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    let (fill, border, fg) = if ui.is_enabled() {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let (fill, border, fg) = if enabled {
         palette(
             kind,
             response.is_pointer_button_down_on(),
@@ -51,7 +69,9 @@ pub fn button(ui: &mut Ui, label: &str, kind: ButtonKind, size: ButtonSize) -> R
         .rect_stroke(rect, R_SM, Stroke::new(1.0, border), StrokeKind::Inside);
     ui.painter()
         .galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, fg);
-    focus_ring(ui, &response);
+    if enabled {
+        focus_ring(ui, &response);
+    }
     response
 }
 
@@ -119,6 +139,11 @@ pub(super) fn focus_ring(ui: &Ui, response: &Response) {
 #[allow(dead_code)] // T03B/T07B 消费。
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     button(ui, label, ButtonKind::Primary, ButtonSize::Lg)
+}
+/// 带显式可用状态的 36 点主按钮：禁用时保持完整不透明度的禁用配色与语义，
+/// 避免 `add_enabled_ui` 再次叠加 disabled_alpha 导致文字/边框几乎不可见。
+pub fn primary_button_enabled(ui: &mut Ui, label: &str, enabled: bool) -> Response {
+    button_with_enabled(ui, label, ButtonKind::Primary, ButtonSize::Lg, enabled)
 }
 /// 32 点次要按钮。
 #[allow(dead_code)] // T03B/T07B 消费。
