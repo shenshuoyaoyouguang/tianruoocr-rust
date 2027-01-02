@@ -286,10 +286,15 @@ impl eframe::App for Desktop {
         self.hovering_files = ctx.input(|input| !input.raw.hovered_files.is_empty());
         let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if let Some(file) = files.last() {
-            self.drop_image(file.path());
+            if self.table_mode {
+                self.drop_table_image(file.path());
+            } else {
+                self.drop_image(file.path());
+            }
         }
         self.poll_image(ctx);
         self.poll_ocr(ctx);
+        self.poll_table(ctx);
         self.poll_translate(ctx);
         #[cfg(windows)]
         self.poll_update(ctx);
@@ -315,6 +320,10 @@ impl eframe::App for Desktop {
                     breakpoint,
                     self.can_capture(),
                     !self.text.is_empty(),
+                    panels::action_bar::TableControls {
+                        mode: self.table_mode,
+                        has_result: self.table_result.is_some(),
+                    },
                     &self.capture_tooltip(),
                     panels::action_bar::TranslateControl {
                         label,

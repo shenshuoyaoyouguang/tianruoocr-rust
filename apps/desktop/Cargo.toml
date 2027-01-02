@@ -10,6 +10,7 @@ tianruo-core = { path = "../../crates/core" }
 tianruo-paddle-ocr = { path = "../../crates/paddle-ocr" }
 tianruo-translate = { path = "../../crates/translate" }
 tianruo-windows-platform = { path = "../../crates/windows-platform" }
+tianruo-table-recognition = { path = "../../crates/table-recognition" }
 roxmltree = "=0.21.3"
 ed25519-dalek = "=2.2.0"
 serde_json = "=1.0.158"

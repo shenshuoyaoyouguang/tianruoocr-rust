@@ -225,6 +225,9 @@ impl Desktop {
                 self.invalidate_translation();
                 ctx.request_repaint();
             }
+            Some(Action::RecognizeTable) => self.pick_table_image(),
+            Some(Action::ToggleTableMode) => self.toggle_table_mode(),
+            Some(Action::ExportTable) => self.export_table(),
             None => {}
         }
     }

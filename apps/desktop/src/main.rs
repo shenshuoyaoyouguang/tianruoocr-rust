@@ -33,7 +33,7 @@ use state::{CompletionView, EngineFailure, EnginePhase};
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc::Receiver},
+    sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Receiver},
 };
 #[cfg(test)]
 use std::{env, path::Path, sync::mpsc, thread, time::Instant};
@@ -42,6 +42,7 @@ use tianruo_core::{Generation, ImageInput};
 use tianruo_core::{OcrCompletion, OcrEvent, OcrMetrics, OcrOptions};
 #[cfg(test)]
 use tianruo_paddle_ocr::ModelSize;
+use tianruo_table_recognition::TableDocument;
 use tianruo_translate::{Lang, TranslateCache, TranslateError, TranslateWorker};
 #[cfg(test)]
 use tianruo_translate::{TranslateProvider, Translator};
@@ -107,6 +108,17 @@ struct Desktop {
     recognizing: bool,
     retry_image: Option<ImageInput>,
     retry_path: Option<PathBuf>,
+    table_mode: bool,
+    table_request: Option<Generation>,
+    table_pending_path: Option<PathBuf>,
+    table_retry_path: Option<PathBuf>,
+    table_worker: Option<Receiver<TableWorkerResult>>,
+    table_worker_generation: Option<Generation>,
+    table_worker_cancel: Option<Arc<AtomicBool>>,
+    table_result: Option<TableResultView>,
+    table_error: Option<String>,
+    table_export_error: Option<String>,
+    table_export: Option<Receiver<Result<PathBuf, String>>>,
     detail_open: bool,
     operation_alerts: Vec<state::AlertModel>,
     dismissed_warnings: Vec<String>,
@@ -132,6 +144,20 @@ struct Desktop {
     #[cfg(test)]
     test_translator: Option<Box<dyn Translator>>,
 }
+
+pub(crate) struct TableResultView {
+    pub(crate) source: PathBuf,
+    pub(crate) document: TableDocument,
+    pub(crate) texture: eframe::egui::TextureHandle,
+}
+
+pub(crate) struct TableThumbnail {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+type TableWorkerResult = Result<(PathBuf, TableDocument, TableThumbnail), String>;
 
 impl Default for Desktop {
     fn default() -> Self {
@@ -174,6 +200,17 @@ impl Default for Desktop {
             recognizing: false,
             retry_image: None,
             retry_path: None,
+            table_mode: false,
+            table_request: None,
+            table_pending_path: None,
+            table_retry_path: None,
+            table_worker: None,
+            table_worker_generation: None,
+            table_worker_cancel: None,
+            table_result: None,
+            table_error: None,
+            table_export_error: None,
+            table_export: None,
             detail_open: false,
             operation_alerts: Vec::new(),
             dismissed_warnings: Vec::new(),

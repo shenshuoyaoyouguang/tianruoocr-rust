@@ -6,6 +6,7 @@ members = [
     "crates/paddle-ocr",
     "crates/translate",
     "crates/windows-platform",
+    "crates/table-recognition",
     "apps/desktop",
 ]
 resolver = "3"

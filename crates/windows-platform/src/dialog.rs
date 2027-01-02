@@ -15,6 +15,18 @@ enum DialogKind {
     Directory,
 }
 
+struct SaveDialogConfig {
+    title: &'static str,
+    filter: (&'static str, &'static str),
+    default_extension: &'static str,
+}
+
+const XLSX_SAVE_CONFIG: SaveDialogConfig = SaveDialogConfig {
+    title: "保存 Excel 文件",
+    filter: ("Excel 工作簿 (*.xlsx)", "*.xlsx"),
+    default_extension: "xlsx",
+};
+
 impl DialogKind {
     fn title(self) -> &'static str {
         match self {
@@ -60,15 +72,16 @@ mod native {
     use windows::{
         Win32::{
             Foundation::{HWND, RPC_E_CHANGED_MODE},
+            Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
             System::Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoTaskMemFree, CoUninitialize,
             },
             UI::Shell::{
                 Common::{COMDLG_FILTERSPEC, ITEMIDLIST},
-                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-                FileOpenDialog, IFileOpenDialog, ILFindLastID, SHOpenFolderAndSelectItems,
-                SHParseDisplayName, SIGDN_FILESYSPATH,
+                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST,
+                FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
+                ILFindLastID, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN_FILESYSPATH,
             },
         },
         core::{HRESULT, PCWSTR},
@@ -177,6 +190,57 @@ mod native {
         }
     }
 
+    pub(super) fn pick_xlsx_save_file(owner: Option<isize>) -> Result<Option<PathBuf>, OcrError> {
+        let _com = ComGuard::initialize()?;
+        let dialog: IFileSaveDialog =
+            unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|error| com_error("创建保存文件对话框", error))?;
+        let title = wide(XLSX_SAVE_CONFIG.title.as_ref());
+        let extension = wide(XLSX_SAVE_CONFIG.default_extension.as_ref());
+        let (name, pattern) = XLSX_SAVE_CONFIG.filter;
+        let name = wide(name.as_ref());
+        let pattern = wide(pattern.as_ref());
+        unsafe {
+            dialog
+                .SetTitle(PCWSTR(title.as_ptr()))
+                .map_err(|error| com_error("设置标题", error))?;
+            dialog
+                .SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT)
+                .map_err(|error| com_error("设置保存规则", error))?;
+            dialog
+                .SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(pattern.as_ptr()),
+                }])
+                .map_err(|error| com_error("设置文件过滤器", error))?;
+            dialog
+                .SetDefaultExtension(PCWSTR(extension.as_ptr()))
+                .map_err(|error| com_error("设置默认扩展名", error))?;
+            if let Err(error) = dialog.Show(owner.map(|handle| HWND(handle as *mut _))) {
+                return if is_cancelled(error.code().0) {
+                    Ok(None)
+                } else {
+                    Err(com_error("显示保存文件对话框", error))
+                };
+            }
+            let item = dialog
+                .GetResult()
+                .map_err(|error| com_error("读取保存路径", error))?;
+            let path = TaskMemory(
+                item.GetDisplayName(SIGDN_FILESYSPATH)
+                    .map_err(|error| com_error("读取保存路径", error))?
+                    .0,
+            );
+            if path.0.is_null() {
+                return Err(OcrError::Backend("文件对话框返回空路径".into()));
+            }
+            let path_string = windows::core::PWSTR(path.0);
+            Ok(Some(PathBuf::from(OsString::from_wide(
+                path_string.as_wide(),
+            ))))
+        }
+    }
+
     fn parse_path(path: &Path) -> Result<TaskMemory<ITEMIDLIST>, OcrError> {
         let wide_path = wide(path.as_os_str());
         // 先建立守卫，即使 Shell 在失败时分配了内存也会释放。
@@ -205,6 +269,19 @@ mod native {
             }
         }
         .map_err(|error| com_error("资源管理器定位", error))
+    }
+
+    pub(super) fn replace_file_atomically(temp: &Path, destination: &Path) -> Result<(), OcrError> {
+        let temp = wide(temp.as_os_str());
+        let destination = wide(destination.as_os_str());
+        unsafe {
+            MoveFileExW(
+                PCWSTR(temp.as_ptr()),
+                PCWSTR(destination.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(|error| com_error("替换文件", error))
     }
 
     #[cfg(test)]
@@ -246,6 +323,18 @@ pub fn reveal_in_explorer(path: &Path) -> Result<(), OcrError> {
     native::reveal(path)
 }
 
+/// 同步选择 .xlsx 保存路径；取消返回 None，调用方负责写入文件。
+#[cfg(windows)]
+pub fn pick_xlsx_save_file(owner: Option<isize>) -> Result<Option<PathBuf>, OcrError> {
+    native::pick_xlsx_save_file(owner)
+}
+
+/// 原子替换目标文件。临时文件应先完整写入并关闭。
+#[cfg(windows)]
+pub fn replace_file_atomically(temp: &Path, destination: &Path) -> Result<(), OcrError> {
+    native::replace_file_atomically(temp, destination)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +356,9 @@ mod tests {
         assert_eq!(DialogKind::Image.title(), "选择图片");
         assert_eq!(DialogKind::LegacyConfig.title(), "选择旧版 my.Config");
         assert_eq!(DialogKind::Directory.title(), "选择模型目录");
+        assert_eq!(XLSX_SAVE_CONFIG.title, "保存 Excel 文件");
+        assert_eq!(XLSX_SAVE_CONFIG.filter, ("Excel 工作簿 (*.xlsx)", "*.xlsx"));
+        assert_eq!(XLSX_SAVE_CONFIG.default_extension, "xlsx");
     }
 
     #[test]
@@ -318,6 +410,12 @@ mod tests {
         }
         assert!(
             crate::reveal_in_explorer(Path::new("."))
+                .unwrap_err()
+                .to_string()
+                .contains("仅 Windows")
+        );
+        assert!(
+            crate::pick_xlsx_save_file(None)
                 .unwrap_err()
                 .to_string()
                 .contains("仅 Windows")

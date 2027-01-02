@@ -33,7 +33,60 @@ pub fn editor_card(ui: &mut Ui, app: &mut Desktop, _breakpoint: Breakpoint) -> O
                 .inner_margin(egui::Margin::same(SPACE_3 as i8))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    if app.text.is_empty()
+                    if app.table_mode {
+                        ui.label(egui::RichText::new("表格识别 · 只读预览").strong());
+                        ui.label(
+                            egui::RichText::new(
+                                "当前支持可见网格线的单个表格；Excel 单元格可编辑。",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                        ui.separator();
+                        if let Some(error) = app.table_error.clone() {
+                            ui.label(
+                                egui::RichText::new(&error)
+                                    .color(egui::Color32::from_rgb(180, 45, 45)),
+                            );
+                        }
+                        if let Some(error) = &app.table_export_error {
+                            ui.label(
+                                egui::RichText::new(error)
+                                    .color(egui::Color32::from_rgb(180, 45, 45)),
+                            );
+                        }
+                        let busy =
+                            app.table_request.is_some() || app.table_worker_generation.is_some();
+                        if busy {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("正在分析新图片，上一份成功结果仍保留。");
+                            });
+                        }
+                        if busy && ui.button("取消表格识别").clicked() {
+                            app.cancel_ocr();
+                            app.table_error = Some("已取消表格识别，上一份结果已保留".into());
+                        } else if !busy
+                            && app.table_error.is_some()
+                            && app.table_retry_path.is_some()
+                            && ui.button("重试表格识别").clicked()
+                        {
+                            app.retry_table_image();
+                        }
+                        if let Some(result) = &app.table_result {
+                            super::table_preview::table_preview(
+                                ui,
+                                &result.document,
+                                &result.source.to_string_lossy(),
+                                Some(&result.texture),
+                            );
+                        } else if !busy && app.table_error.is_none() {
+                            ui.label("拖入 PNG/JPEG 图片，或从「表格工具」选择图片开始识别。");
+                        }
+                        if app.table_export.is_some() {
+                            ui.label("正在生成 Excel 工作簿…");
+                        }
+                    } else if app.text.is_empty()
                         && app.pending.is_none()
                         && app.decoding.is_none()
                         && !app.search.open
