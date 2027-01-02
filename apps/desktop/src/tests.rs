@@ -1396,6 +1396,32 @@ fn settings_discard_confirmation_fits_minimum_window() {
 }
 
 #[test]
+fn cpu_thread_change_uses_restart_save_message() {
+    let file = ModalFile::new("cpu-save");
+    let mut app = Desktop {
+        settings_save_path: Some(file.0.clone()),
+        ..Default::default()
+    };
+    app.open_settings();
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.state_mut().settings_draft.cpu_threads = 3;
+    harness.run();
+    harness.get_by_label("保存设置").click();
+    harness.run();
+    harness.get_by_label("已保存，重启后生效");
+    assert_eq!(harness.state().settings.cpu_threads, 3);
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    // 保存后立即回到干净状态，保存按钮再次禁用。
+    assert!(
+        harness
+            .get_by_label("保存设置")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
 fn import_from_settings_preserves_dirty_draft_and_returns_to_settings() {
     let mut app = Desktop::default();
     app.open_settings();
