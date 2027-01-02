@@ -59,7 +59,7 @@ pub fn capture_virtual_screen() -> Result<CapturedDesktop, OcrError> {
     })
 }
 
-pub(super) fn capture_with_bitmap() -> Result<(ScreenBounds, CaptureHandles), OcrError> {
+pub(super) fn virtual_screen_bounds() -> Result<ScreenBounds, OcrError> {
     let bounds = unsafe {
         ScreenBounds {
             origin: Point {
@@ -70,6 +70,39 @@ pub(super) fn capture_with_bitmap() -> Result<(ScreenBounds, CaptureHandles), Oc
             height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
         }
     };
+    bounds.buffer_size()?;
+    Ok(bounds)
+}
+
+pub(super) fn capture_region(
+    origin: Point,
+    width: u32,
+    height: u32,
+) -> Result<tianruo_core::ImageInput, OcrError> {
+    let bounds = ScreenBounds {
+        origin,
+        width: i32::try_from(width).map_err(|_| OcrError::InvalidImage("区域宽度溢出"))?,
+        height: i32::try_from(height).map_err(|_| OcrError::InvalidImage("区域高度溢出"))?,
+    };
+    let handles = capture_bounds_with_bitmap(bounds)?;
+    bounds
+        .read_drag(
+            handles.pixels(),
+            Point::default(),
+            Point {
+                x: bounds.width,
+                y: bounds.height,
+            },
+        )?
+        .ok_or(OcrError::InvalidImage("选区为空"))
+}
+
+pub(super) fn capture_with_bitmap() -> Result<(ScreenBounds, CaptureHandles), OcrError> {
+    let bounds = virtual_screen_bounds()?;
+    Ok((bounds, capture_bounds_with_bitmap(bounds)?))
+}
+
+fn capture_bounds_with_bitmap(bounds: ScreenBounds) -> Result<CaptureHandles, OcrError> {
     let size = bounds.buffer_size()?;
     let ScreenBounds {
         origin,
@@ -136,5 +169,5 @@ pub(super) fn capture_with_bitmap() -> Result<(ScreenBounds, CaptureHandles), Oc
         }
         handles
     };
-    Ok((bounds, handles))
+    Ok(handles)
 }

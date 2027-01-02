@@ -109,6 +109,36 @@ jobs:
             throw "benchmark output does not match the fixture: $out"
           }
 
+      - name: 框选原生检查（最终画面、边框排除、输入处理）
+        shell: powershell
+        run: |
+          cargo build -p tianruo-windows-platform --example selection_probe --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:RUNNER_TEMP "tianruo-selection-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\smoke\selection-smoke.ps1" -Probe "target\release\examples\selection_probe.exe" -OutDir $out
+          $code = $LASTEXITCODE
+          $checksFile = Join-Path $out "suite.json"
+          $checks = @()
+          if (Test-Path -LiteralPath $checksFile) {
+            $checks = @(Get-Content -LiteralPath $checksFile -Raw | ConvertFrom-Json)
+          }
+          $failedChecks = @($checks | Where-Object { -not $_.passed } | ForEach-Object {
+            [ordered]@{ name = $_.name; expected = $_.expected; actual = $_.actual }
+          })
+          if ($code -ne 0 -and $failedChecks.Count -eq 0) {
+            $failedChecks = @([ordered]@{ name = "smoke"; expected = "checks completed"; actual = "failed before checks were recorded" })
+          }
+          $ciReport = [ordered]@{
+            utc = [DateTime]::UtcNow.ToString('O')
+            passed = ($code -eq 0 -and $failedChecks.Count -eq 0)
+            checks = $checks.Count
+            failed = $failedChecks.Count
+            failed_checks = $failedChecks
+          }
+          $ciReport | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out "ci-summary.json") -Encoding UTF8
+          exit $code
+
       - name: Desktop smoke (real window, drag-drop, hotkey, tray, clipboard, selection)
         shell: powershell
         run: |
@@ -116,6 +146,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\smoke\desktop-smoke.ps1" -Exe "target\release\tianruo-desktop.exe" -ModelsDir $env:TIANRUO_PADDLE_MODELS -Fixture $env:TIANRUO_OCR_FIXTURE -OutDir $out
           exit $LASTEXITCODE
+
+      - name: 上传框选检查摘要
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selection-smoke-summary
+          path: ${{ runner.temp }}/tianruo-selection-smoke-${{ github.run_id }}-${{ github.run_attempt }}/ci-summary.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload desktop smoke summary
         if: always()
