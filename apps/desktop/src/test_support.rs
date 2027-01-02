@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tianruo_core::{OcrBackend, OcrError, OcrResult, Point, TextBlock};
+use tianruo_core::{OcrBackend, OcrError, OcrRequest, OcrResult, OcrWorker, Point, TextBlock};
 use tianruo_translate::{
     TranslateError, TranslateProvider, TranslateRequest, TranslateTarget, Translated, Translator,
 };
