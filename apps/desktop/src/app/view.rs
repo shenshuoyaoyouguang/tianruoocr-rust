@@ -25,22 +25,27 @@ impl Desktop {
                     self.settings_secret.clear,
                 );
                 #[cfg(windows)]
-                let update_status = (
+                let (update_status, update_version) = (
                     self.update_status.as_deref(),
                     self.update_release
                         .as_ref()
                         .map(|release| release.version.as_str()),
                 );
                 #[cfg(not(windows))]
-                let update_status = (None, None);
+                let (update_status, update_version) = (None, None);
+                let meta = settings_modal::SettingsModalMeta {
+                    errors: &self.settings_errors,
+                    status: self.settings_status.as_deref(),
+                    confirm_discard: self.settings_discard_confirm,
+                    update_status,
+                    update_version,
+                };
                 let action = settings_modal::show(
                     ctx,
                     &mut self.settings_draft,
                     &self.settings,
                     &mut self.settings_secret,
-                    &self.settings_errors,
-                    self.settings_status.as_deref(),
-                    update_status,
+                    meta,
                 );
                 if before != self.settings_draft
                     || secret_before
@@ -51,9 +56,26 @@ impl Desktop {
                 {
                     self.settings_status = None;
                     self.settings_errors.clear();
+                    self.settings_discard_confirm = false;
                 }
                 match action {
-                    Some(SettingsModalAction::Cancel) => self.close_layer(),
+                    Some(SettingsModalAction::Cancel) => {
+                        if self.settings_discard_confirm {
+                            // Esc/取消在确认条上表示“继续编辑”，不会误丢弃草稿。
+                            self.settings_discard_confirm = false;
+                        } else if self.settings_dirty() {
+                            self.settings_discard_confirm = true;
+                        } else {
+                            self.close_layer();
+                        }
+                    }
+                    Some(SettingsModalAction::KeepEditing) => {
+                        self.settings_discard_confirm = false;
+                    }
+                    Some(SettingsModalAction::DiscardChanges) => {
+                        self.settings_discard_confirm = false;
+                        self.close_layer();
+                    }
                     Some(SettingsModalAction::Save) => self.save_settings(),
                     Some(SettingsModalAction::Reset) => {
                         self.settings_draft = settings::Settings::default();
@@ -67,8 +89,9 @@ impl Desktop {
                         };
                         self.settings_errors.clear();
                         self.settings_status = None;
+                        self.settings_discard_confirm = false;
                     }
-                    Some(SettingsModalAction::Import) => self.open_import(),
+                    Some(SettingsModalAction::Import) => self.open_import_from_settings(),
                     Some(SettingsModalAction::TestTranslate) => self.handle_test_translate(),
                     Some(SettingsModalAction::ClearSecret) => {
                         if self.settings_secret.saved {
@@ -109,7 +132,7 @@ impl Desktop {
                     .map_or_else(OcrOptions::default, |engine| engine.options);
                 match legacy_modal::show(ctx, &mut self.legacy_path, &self.legacy_preview, current)
                 {
-                    Some(LegacyModalAction::Cancel) => self.close_layer(),
+                    Some(LegacyModalAction::Cancel) => self.leave_import_layer(),
                     Some(LegacyModalAction::PathChanged) => self.legacy_preview.clear(),
                     Some(LegacyModalAction::Read) => self
                         .legacy_preview
@@ -125,15 +148,20 @@ impl Desktop {
                         }
                     }
                     Some(LegacyModalAction::Apply) => {
-                        if let (EnginePhase::Ready, Some(engine), Some(config)) =
+                        let applied = if let (EnginePhase::Ready, Some(engine), Some(config)) =
                             (&self.phase, &mut self.engine, self.legacy_preview.config)
                         {
                             engine.options = config.apply_to(engine.options);
                             self.legacy_preview.clear();
-                            self.close_layer();
-                            self.toast.show("旧版参数已应用到当前会话");
+                            true
                         } else {
                             self.legacy_preview.status = Some("OCR 引擎尚未就绪，无法应用参数");
+                            false
+                        };
+                        if applied {
+                            // 来自设置时只退回设置并保留草稿；独立导入则回主界面。
+                            self.leave_import_layer();
+                            self.toast.show("旧版参数已应用到当前会话");
                         }
                     }
                     None => {}
@@ -201,6 +229,7 @@ impl Desktop {
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "历史抽屉"));
                 drawer.inner
             };
+            let mut accept_action = true;
             let action = if wide {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(drawer_rect), draw)
                     .inner
@@ -212,6 +241,9 @@ impl Desktop {
                         overlay_id,
                     ))
                 });
+                // 抽屉首次出现的这一帧不接收条目动作：避免打开抽屉的那次点击同时落到
+                // 刚覆盖上来的条目上（窄窗操作栏按钮与抽屉区域重叠时尤其明显）。
+                accept_action = was_visible;
                 let action = egui::Area::new(overlay_id)
                     .order(egui::Order::Foreground)
                     .fixed_pos(drawer_rect.min)
@@ -251,7 +283,15 @@ impl Desktop {
                 }
                 action
             };
+            let action = if accept_action { action } else { None };
             self.handle_history_action(action, ui.ctx());
+            if breakpoint != panels::action_bar::Breakpoint::Wide
+                && matches!(action, Some(crate::history::HistoryAction::Load(_)))
+            {
+                // 中窄屏抽屉覆盖编辑区，载入后必须自动关闭，否则看不到结果。
+                self.show_history = false;
+                ui.ctx().request_repaint();
+            }
         }
         editor.inner
     }

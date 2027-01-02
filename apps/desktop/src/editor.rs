@@ -24,22 +24,70 @@ impl Search {
         self.not_found = false;
     }
 
+    fn select_match(&mut self, text: &str, index: usize, matched: &str) -> Option<CCursorRange> {
+        let first = CCursor::end_of_str(&text[..index]);
+        self.selected = Some(CCursorRange::two(first, first + matched.chars().count()));
+        self.selected
+    }
+
     fn find(&mut self, text: &str, start: usize) -> Option<CCursorRange> {
         self.reset();
         if self.query.is_empty() {
             return None;
         }
-        let Some(index) = text[start..]
-            .find(&self.query)
-            .map(|offset| offset + start)
-            .or_else(|| text.find(&self.query))
+        let Some((index, matched)) = text[start..]
+            .match_indices(&self.query)
+            .next()
+            .map(|(offset, matched)| (offset + start, matched))
+            .or_else(|| text.match_indices(&self.query).next())
         else {
             self.not_found = true;
             return None;
         };
-        let first = CCursor::end_of_str(&text[..index]);
-        self.selected = Some(CCursorRange::two(first, first + self.query.chars().count()));
-        self.selected
+        self.select_match(text, index, matched)
+    }
+
+    /// 反向查找：从当前选区向前找，到顶后回绕到最后一处。
+    fn previous(&mut self, text: &str) -> Option<CCursorRange> {
+        let before = self
+            .selected
+            .map(|range| range.as_sorted_char_range().start.0);
+        self.reset();
+        if self.query.is_empty() {
+            return None;
+        }
+        let matches = text
+            .match_indices(&self.query)
+            .map(|(byte, matched)| (byte, matched.len()))
+            .collect::<Vec<_>>();
+        let chosen = matches
+            .iter()
+            .rev()
+            .find(|(byte, _)| before.is_none_or(|start| text[..*byte].chars().count() < start))
+            .copied()
+            .or_else(|| matches.last().copied());
+        match chosen {
+            Some((byte, len)) => self.select_match(text, byte, &text[byte..byte + len]),
+            None => {
+                self.not_found = true;
+                None
+            }
+        }
+    }
+
+    /// 当前选区是否恰好等于查找词；用于区分“共 N 处”和“2 / N”。
+    fn selection_matches(&self, text: &str) -> bool {
+        if self.query.is_empty() {
+            return false;
+        }
+        let Some(range) = self.selected else {
+            return false;
+        };
+        let range = range.as_sorted_char_range();
+        text.chars()
+            .skip(range.start.0)
+            .take(range.end.0.saturating_sub(range.start.0))
+            .eq(self.query.chars())
     }
 
     /// 非重叠匹配的序号和总数，与字符串替换的匹配规则相同。
@@ -104,13 +152,32 @@ impl Desktop {
 
     pub fn editor(&mut self, ui: &mut egui::Ui) {
         let mut selection = None;
+        let mut keep_query_focus = false;
+        let mut close_search = false;
         if self.search.open {
+            close_search =
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             egui::Frame::new()
                 .fill(theme::N25)
                 .inner_margin(egui::Margin::same(theme::SPACE_2 as i8))
                 .show(ui, |ui| {
                     ui.spacing_mut().interact_size.y = theme::BTN_SM;
                     ui.horizontal_wrapped(|ui| {
+                        let query_id = ui.make_persistent_id("search_query_input");
+                        // 在输入框消费按键前处理 Enter，焦点留在查找框内，便于连续按 Enter 跳转。
+                        if ui.memory(|memory| memory.has_focus(query_id)) {
+                            if ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
+                            }) {
+                                selection = self.search.previous(&self.text);
+                                keep_query_focus = true;
+                            } else if ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                            }) {
+                                selection = self.search.next(&self.text);
+                                keep_query_focus = true;
+                            }
+                        }
                         let not_found =
                             !self.search.query.is_empty() && self.search.count(&self.text).1 == 0;
                         let field_width = ((ui.available_width() - theme::SPACE_8) / 2.0)
@@ -127,6 +194,7 @@ impl Desktop {
                                 }
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.search.query)
+                                        .id(query_id)
                                         .hint_text("查找")
                                         .desired_width(field_width),
                                 )
@@ -147,7 +215,8 @@ impl Desktop {
                             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "替换为")
                         });
                         let (current, total) = self.search.count(&self.text);
-                        if !self.search.query.is_empty() {
+                        let query_empty = self.search.query.is_empty();
+                        if !query_empty {
                             if total == 0 {
                                 // 原生输入框在聚焦时会覆盖控件描边；警告始终描绘在输入框内侧。
                                 ui.painter().rect_stroke(
@@ -158,14 +227,21 @@ impl Desktop {
                                 );
                                 ui.colored_label(theme::WARN_FG, "未找到");
                             } else {
+                                // 还没有选中任何一处时显示总数，避免误以为已定位到第 1 处。
+                                let counter = if self.search.selection_matches(&self.text) {
+                                    format!("{current} / {total}")
+                                } else {
+                                    format!("共 {total} 处")
+                                };
                                 ui.label(
-                                    egui::RichText::new(format!("{current} / {total}"))
+                                    egui::RichText::new(counter)
                                         .monospace()
                                         .color(theme::TEXT_SECONDARY),
                                 );
                             }
                         }
-                        ui.add_enabled_ui(!self.search.query.is_empty(), |ui| {
+                        let can_replace = !query_empty && total > 0;
+                        ui.add_enabled_ui(can_replace, |ui| {
                             if button(ui, "查找下一处", ButtonKind::Ghost, ButtonSize::Sm).clicked()
                             {
                                 selection = self.search.next(&self.text);
@@ -180,6 +256,11 @@ impl Desktop {
                         });
                     });
                 });
+        }
+        let restore_editor_focus = close_search && self.search.open;
+        if restore_editor_focus {
+            self.search.open = false;
+            self.search.reset();
         }
         egui::ScrollArea::vertical().show(ui, |ui| {
             let id = ui.make_persistent_id("ocr_text");
@@ -220,12 +301,17 @@ impl Desktop {
             } else if let Some(range) = selection {
                 output.state.cursor.set_char_range(Some(range));
                 output.state.store(ui.ctx(), output.response.id);
-                output.response.request_focus();
+                // 键盘连续查找时焦点留在查找框；鼠标点按钮时仍把焦点交给编辑器。
+                if !keep_query_focus {
+                    output.response.request_focus();
+                }
                 let rect = output
                     .galley
                     .pos_from_cursor(range.primary)
                     .translate(output.galley_pos.to_vec2());
                 ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            } else if restore_editor_focus {
+                output.response.request_focus();
             } else if let Some(range) = output.cursor_range {
                 self.search.selected = Some(range);
             }

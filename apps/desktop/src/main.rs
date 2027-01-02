@@ -130,6 +130,10 @@ struct Desktop {
     /// 当前翻译失败横幅的正文，用于在重试或成功后移除旧提示。
     translate_alert_body: Option<String>,
     settings_secret: panels::settings_modal::SecretDraft,
+    /// 设置中已有未保存修改时，底栏切换为“放弃修改？”确认条。
+    settings_discard_confirm: bool,
+    /// 从设置进入旧版导入时，关闭导入后返回设置并保留草稿；独立导入仍直接回主界面。
+    import_returns_to_settings: bool,
     translate_test: Option<Receiver<String>>,
     #[cfg(windows)]
     update_check: Option<Receiver<Result<Option<update::Release>, update::UpdateError>>>,
@@ -221,6 +225,8 @@ impl Default for Desktop {
             translate_secret: None,
             translate_alert_body: None,
             settings_secret: panels::settings_modal::SecretDraft::default(),
+            settings_discard_confirm: false,
+            import_returns_to_settings: false,
             translate_test: None,
             #[cfg(windows)]
             update_check: None,

@@ -21,6 +21,10 @@ pub enum SettingsModalAction {
     Browse,
     TestTranslate,
     ClearSecret,
+    /// 关闭确认条：继续编辑当前草稿。
+    KeepEditing,
+    /// 用户明确放弃未保存的修改后再关闭设置。
+    DiscardChanges,
     #[cfg(windows)]
     CheckUpdate,
     #[cfg(windows)]
@@ -133,20 +137,38 @@ fn row<R>(
     widgets::form_row_compact(ui, label, Some(help), restart, compact, contents)
 }
 
+/// 设置模态的只读视图状态；打包传入，避免 `show` 参数继续膨胀。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SettingsModalMeta<'a> {
+    /// 保存校验产生的字段错误。
+    pub errors: &'a [FieldError],
+    /// 保存/测试翻译等短反馈；只把有界文案放到底栏。
+    pub status: Option<&'a str>,
+    /// 脏状态取消时是否显示“放弃未保存的修改？”确认条。
+    pub confirm_discard: bool,
+    /// 软件更新状态文案（仅 Windows 使用）。
+    pub update_status: Option<&'a str>,
+    /// 可安装的新版本号（仅 Windows 使用）。
+    pub update_version: Option<&'a str>,
+}
+
 /// 绘制草稿，不访问用户配置；字段错误由保存校验提供。
 pub fn show(
     ctx: &egui::Context,
     draft: &mut Settings,
     saved: &Settings,
     secret: &mut SecretDraft,
-    errors: &[FieldError],
-    status: Option<&str>,
-    update: (Option<&str>, Option<&str>),
+    meta: SettingsModalMeta<'_>,
 ) -> Option<SettingsModalAction> {
-    #[cfg(windows)]
-    let (update_status, update_version) = update;
+    let SettingsModalMeta {
+        errors,
+        status,
+        confirm_discard,
+        update_status,
+        update_version,
+    } = meta;
     #[cfg(not(windows))]
-    let _ = update;
+    let _ = (update_status, update_version);
     use SettingsModalAction::*;
     modal(
         ctx,
@@ -481,7 +503,29 @@ pub fn show(
                         }
                     })
                 });
+            // 密钥草稿也属于未保存修改；只改密钥时底栏不能仍显示“已同步”。
+            let dirty = draft.dirty(saved) || !secret.input.is_empty() || secret.clear;
             footer(ui, |ui| {
+                if confirm_discard {
+                    // 脏状态下取消/Esc 先进入确认条，避免误触丢失多处设置。
+                    ui.colored_label(WARN_FG, "放弃未保存的修改？");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(
+                            ui,
+                            "放弃修改",
+                            widgets::ButtonKind::Danger,
+                            widgets::ButtonSize::Md,
+                        )
+                        .clicked()
+                        {
+                            action = Some(DiscardChanges);
+                        }
+                        if widgets::secondary_button(ui, "继续编辑").clicked() {
+                            action = Some(KeepEditing);
+                        }
+                    });
+                    return;
+                }
                 // 仅将有界的短反馈放到底栏，长错误不能挤走下一行按钮。
                 let (color, message) = match status {
                     Some(message) if message.starts_with("已保存") => (SUCCESS_FG, message),
@@ -489,14 +533,16 @@ pub fn show(
                         (DANGER_FG, "保存失败，请查看上方原因")
                     }
                     _ if !errors.is_empty() => (DANGER_FG, "请检查标出的设置项"),
-                    _ if draft.dirty(saved) => (WARN_FG, "有未保存的修改"),
+                    _ if dirty => (WARN_FG, "有未保存的修改"),
                     _ => (TEXT_TERTIARY, "设置已与保存值同步"),
                 };
                 ui.colored_label(color, message);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::primary_button(ui, "保存设置").clicked() {
-                        action = Some(Save);
-                    }
+                    ui.add_enabled_ui(dirty, |ui| {
+                        if widgets::primary_button(ui, "保存设置").clicked() {
+                            action = Some(Save);
+                        }
+                    });
                     if widgets::secondary_button(ui, "取消").clicked() {
                         action = Some(Cancel);
                     }

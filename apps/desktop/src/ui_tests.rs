@@ -112,7 +112,7 @@ fn history_drawer_and_find_actions_use_available_width() {
 }
 
 #[test]
-fn dirty_settings_import_and_history_transitions_discard_unsaved_changes() {
+fn dirty_settings_survive_import_subdialog_and_discard_needs_confirmation() {
     let file = ModalFile::new("layer-draft");
     let mut app = Desktop {
         text: "当前文字".into(),
@@ -139,8 +139,25 @@ fn dirty_settings_import_and_history_transitions_discard_unsaved_changes() {
     h.get_by_label("导入旧版 OCR2 参数");
     assert!(!h.state().show_history);
     assert!(h.query_by_label("保存设置").is_none());
+    // 从设置进入导入时，未保存的草稿必须保留；关闭导入后回到设置。
     h.get_by_label("关闭").click();
     h.run();
+    assert_eq!(h.state().layer, state::Layer::Settings);
+    assert_eq!(
+        h.state().settings_draft.auto_copy,
+        !h.state().settings.auto_copy
+    );
+    h.get_by_label("有未保存的修改");
+    assert_eq!(std::fs::read(&file.0).unwrap(), saved);
+    // 取消不能静默丢草稿，确认放弃后才关闭并恢复已保存值。
+    h.get_by_label("取消").click();
+    h.run();
+    h.get_by_label("放弃未保存的修改？");
+    h.get_by_label("放弃修改").click();
+    h.run();
+    assert_eq!(h.state().layer, state::Layer::None);
+    assert!(h.state().settings.auto_copy);
+    assert_eq!(h.state().settings_draft, h.state().settings);
     h.get_by_label("历史").click();
     h.run();
     h.get_by_label("历史抽屉");
@@ -227,7 +244,8 @@ fn invalid_then_valid_settings_save_preserves_result_and_history_metrics() {
     h.get_by_label("保存设置").click();
     h.run();
     assert_eq!(h.state().layer, state::Layer::Settings);
-    h.get_by_label("已保存，重启后生效");
+    // 仅输出/历史项改变，不需要重启：提示必须与字段的“需重启”标记一致。
+    h.get_by_label("已保存，立即生效");
     assert!(h.state().settings.auto_copy);
     assert_ne!(std::fs::read(&file.0).unwrap(), saved);
     assert_eq!(h.state().text, "已识别😀");

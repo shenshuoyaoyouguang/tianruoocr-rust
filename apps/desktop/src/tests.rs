@@ -196,9 +196,11 @@ fn find_bar_shows_count_and_not_found_without_losing_focus() {
     harness.run();
     harness.get_by_label("查找").type_text("天😀");
     harness.run();
-    harness.get_by_label("1 / 2");
+    // 尚未定位到任何一处时显示总数，点击“查找下一处”后才显示当前序号。
+    harness.get_by_label("共 2 处");
     harness.get_by_label("查找下一处").click();
     harness.run();
+    harness.get_by_label("1 / 2");
     harness.get_by_label("查找下一处").click();
     harness.run();
     harness.get_by_label("2 / 2");
@@ -209,11 +211,62 @@ fn find_bar_shows_count_and_not_found_without_losing_focus() {
         .set_text_value_accesskit("不存在");
     harness.run();
     harness.get_by_label("未找到");
+    assert!(harness.get_by_label("替换").accesskit_node().is_disabled());
+    assert!(
+        harness
+            .get_by_label("全部替换")
+            .accesskit_node()
+            .is_disabled()
+    );
     assert!(harness.get_by_label("查找").is_focused());
     assert!(harness.output().shapes.iter().any(|shape| {
         matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == theme::WARN_FG)
     }));
     assert_eq!(harness.state().text, "天😀天😀");
+}
+
+#[test]
+fn search_enter_shift_enter_and_escape_work_from_query_field() {
+    let mut app = Desktop {
+        text: "甲 乙 甲 丙 甲".into(),
+        ..Default::default()
+    };
+    app.search.open = true;
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.get_by_label("查找").click();
+    harness.run();
+    harness.get_by_label("查找").type_text("甲");
+    harness.run();
+    harness.get_by_label("共 3 处");
+
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("1 / 3");
+    assert!(
+        harness.get_by_label("查找").is_focused(),
+        "Enter 查找后焦点应留在查找框，便于连续跳转"
+    );
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("2 / 3");
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("1 / 3");
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("3 / 3");
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().search.open);
+    assert!(harness.query_by_label("查找").is_none());
+    assert!(
+        harness
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .is_focused(),
+        "Esc 关闭查找栏后应把焦点还给编辑器"
+    );
 }
 
 #[test]
@@ -782,7 +835,7 @@ fn history_load_clears_pending_search_and_ignores_late_completion() {
     h.get_by_label("查找").click();
     h.get_by_label("查找").type_text("正在");
     h.run();
-    h.get_by_label("1 / 1");
+    h.get_by_label("共 1 处");
     h.get_by_label("要载入的文字").hover();
     h.run();
     h.get_by_label("载入编辑").click();
@@ -971,6 +1024,31 @@ fn history_overlay_closes_on_outside_click_and_layers_are_mutually_exclusive() {
 }
 
 #[test]
+fn history_load_closes_overlay_on_non_wide_breakpoints() {
+    for width in [600.0, 420.0] {
+        let mut h = harness_for(Desktop {
+            text: "旧文本".into(),
+            history: history_entries(&["载入后可见"]),
+            show_history: true,
+            ..Default::default()
+        });
+        h.set_size(egui::vec2(width, 520.0));
+        h.run();
+        h.get_by_label("载入后可见").hover();
+        h.run();
+        h.get_by_label("载入编辑").click();
+        h.run();
+        assert_eq!(h.state().text, "载入后可见");
+        assert!(
+            !h.state().show_history,
+            "{width}: 覆盖抽屉载入后应自动关闭，避免挡住编辑结果"
+        );
+        h.get_by_label("已载入编辑");
+        h.get_by_label("编辑工作区");
+    }
+}
+
+#[test]
 fn history_keeps_twenty_successful_snapshots_and_ignores_invalid_results() {
     let mut app = Desktop::default();
     app.settings.auto_copy = false;
@@ -1114,8 +1192,20 @@ fn settings_cancel_discards_draft_and_save_persists() {
     harness.get_by_label("识别成功后自动复制").click();
     harness.run();
     harness.state_mut().settings_draft.history_limit = 1;
+    // 脏状态下第一次“取消”只进入确认条，不直接丢草稿。
     harness.get_by_label("取消").click();
     harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    harness.get_by_label("放弃未保存的修改？");
+    harness.get_by_label("继续编辑").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert_eq!(harness.state().settings_draft.history_limit, 1);
+    harness.get_by_label("取消").click();
+    harness.run();
+    harness.get_by_label("放弃修改").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::None);
     assert!(!file.0.exists());
     assert_eq!(harness.state().settings.model, ModelSize::Small);
     assert!(harness.state().settings.auto_copy);
@@ -1146,6 +1236,90 @@ fn settings_cancel_discards_draft_and_save_persists() {
             .settings_draft
             .dirty(&harness.state().settings)
     );
+}
+
+#[test]
+fn secret_only_change_marks_settings_dirty_and_requires_explicit_discard() {
+    let file = ModalFile::new("secret-dirty");
+    let mut app = Desktop {
+        settings_save_path: Some(file.0.clone()),
+        ..Default::default()
+    };
+    app.open_settings();
+    let mut harness = harness_for(app);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("保存设置")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("密钥").scroll_to_me();
+    harness.run();
+    harness
+        .get_all_by_label("翻译密钥")
+        .find(|node| {
+            matches!(
+                node.accesskit_node().role(),
+                egui::accesskit::Role::TextInput | egui::accesskit::Role::PasswordInput
+            )
+        })
+        .unwrap()
+        .set_text_value_accesskit("s3cret");
+    harness.run();
+    harness.get_by_label("有未保存的修改");
+    assert!(
+        !harness
+            .get_by_label("保存设置")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("取消").click();
+    harness.run();
+    harness.get_by_label("放弃未保存的修改？");
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    harness.get_by_label("继续编辑").click();
+    harness.run();
+    assert_eq!(harness.state().settings_secret.input, "s3cret");
+    harness.get_by_label("取消").click();
+    harness.run();
+    harness.get_by_label("放弃修改").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::None);
+    assert!(!file.0.exists());
+    assert!(harness.state().settings_secret.input.is_empty());
+}
+
+#[test]
+fn import_from_settings_preserves_dirty_draft_and_returns_to_settings() {
+    let mut app = Desktop::default();
+    app.open_settings();
+    app.settings_draft.auto_copy = !app.settings.auto_copy;
+    let mut harness = harness_for(app);
+    harness.run();
+    harness
+        .get_by_label("从旧版天若 OCR 导入检测参数…")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("从旧版天若 OCR 导入检测参数…").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Import);
+    assert_eq!(
+        harness.state().settings_draft.auto_copy,
+        !harness.state().settings.auto_copy
+    );
+    harness.get_by_label("关闭").click();
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert_eq!(
+        harness.state().settings_draft.auto_copy,
+        !harness.state().settings.auto_copy
+    );
+    harness.get_by_label("有未保存的修改");
+    harness.get_by_label("从旧版天若 OCR 导入检测参数…");
+    harness.get_by_label("取消").click();
+    harness.run();
+    harness.get_by_label("放弃未保存的修改？");
 }
 
 #[test]
@@ -1213,8 +1387,12 @@ fn settings_and_import_are_mutually_exclusive_and_backdrop_does_not_close() {
     harness.get_by_label("导入旧版 OCR2 参数");
     harness.key_press(egui::Key::Escape);
     harness.run();
-    assert_eq!(harness.state().layer, state::Layer::None);
+    // 从设置进入的导入关闭后回到设置，而不是直接回主界面。
+    assert_eq!(harness.state().layer, state::Layer::Settings);
     assert!(harness.query_by_label("导入旧版 OCR2 参数").is_none());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::None);
     harness.state_mut().open_import();
     harness.run();
     harness.state_mut().open_settings();
@@ -1437,7 +1615,8 @@ fn settings_save_feedback_stays_visible_at_scrolled_narrow_footer() {
                     .unwrap()
                     .contains("auto_copy=true")
             );
-            "已保存，重启后生效"
+            // 仅修改输出设置（无需重启）时不能谎称“重启后生效”。
+            "已保存，立即生效"
         };
         let feedback = harness
             .query_by_label(message)
@@ -1564,7 +1743,7 @@ fn settings_keyboard_stays_in_modal_and_directory_enter_saves() {
 }
 
 #[test]
-fn settings_escape_discards_changes_and_save_failure_does_not_apply() {
+fn settings_escape_requires_confirmation_and_save_failure_does_not_apply() {
     let parent = ModalFile::new("blocked-parent");
     std::fs::write(&parent.0, b"block").unwrap();
     let mut app = Desktop {
@@ -1588,6 +1767,19 @@ fn settings_escape_discards_changes_and_save_failure_does_not_apply() {
             .starts_with("保存设置失败：")
     );
     harness.key_press(egui::Key::Escape);
+    harness.run();
+    // 首次 Esc 只呼出“放弃未保存的修改？”确认，不直接关闭或丢草稿。
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    harness.get_by_label("放弃未保存的修改？");
+    assert_eq!(harness.state().settings_draft.model, ModelSize::Tiny);
+    // 再次 Esc 等同于“继续编辑”，确认条收起但设置仍打开。
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().layer, state::Layer::Settings);
+    assert!(harness.query_by_label("放弃未保存的修改？").is_none());
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label("放弃修改").click();
     harness.run();
     assert_eq!(harness.state().layer, state::Layer::None);
     assert_eq!(harness.state().settings_draft, harness.state().settings);
@@ -1647,9 +1839,7 @@ fn modal_browse_actions_are_emitted_without_opening_native_dialogs() {
                     &mut state.0,
                     &settings::Settings::default(),
                     &mut panels::settings_modal::SecretDraft::default(),
-                    &[],
-                    None,
-                    (None, None),
+                    panels::settings_modal::SettingsModalMeta::default(),
                 ) {
                     state.1 = Some(action);
                 }

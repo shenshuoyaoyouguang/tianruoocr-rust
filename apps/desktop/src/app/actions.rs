@@ -294,11 +294,20 @@ impl Desktop {
         }
     }
 
+    /// 草稿字段或密钥草稿任一变化都算未保存修改。
+    pub(crate) fn settings_dirty(&self) -> bool {
+        self.settings_draft.dirty(&self.settings)
+            || !self.settings_secret.input.is_empty()
+            || self.settings_secret.clear
+    }
+
     // INTEGRATION(T03B)：新操作栏沿用这两个入口，避免另建模态开关。
     pub(crate) fn open_settings(&mut self) {
         self.show_history = false;
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
+        self.settings_discard_confirm = false;
+        self.import_returns_to_settings = false;
         // 只清掉上次「测试翻译」留下的状态，保留启动时的设置回退警告。
         if self
             .settings_status
@@ -317,19 +326,45 @@ impl Desktop {
         };
         self.layer.open(state::Layer::Settings);
     }
+    /// 独立打开旧版导入：不携带设置草稿，关闭后直接返回主界面。
+    /// 生产入口目前都从设置进入；保留独立入口供测试和后续主界面直接入口使用。
+    #[cfg(test)]
     pub(crate) fn open_import(&mut self) {
         self.show_history = false;
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
+        self.settings_discard_confirm = false;
+        self.import_returns_to_settings = false;
         self.layer.open(state::Layer::Import);
+    }
+    /// 从设置进入旧版导入：保留草稿与错误，关闭/应用后回到设置原位置。
+    pub(crate) fn open_import_from_settings(&mut self) {
+        self.show_history = false;
+        self.settings_discard_confirm = false;
+        self.import_returns_to_settings = true;
+        self.layer.open(state::Layer::Import);
+    }
+    /// 关闭旧版导入：来自设置时只退回设置层，不重置草稿；独立导入走完整关闭。
+    pub(crate) fn leave_import_layer(&mut self) {
+        if self.import_returns_to_settings {
+            self.import_returns_to_settings = false;
+            self.layer.open(state::Layer::Settings);
+        } else {
+            self.close_layer();
+        }
     }
     pub(crate) fn close_layer(&mut self) {
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
+        self.settings_secret.input.clear();
+        self.settings_secret.clear = false;
+        self.settings_discard_confirm = false;
+        self.import_returns_to_settings = false;
         // 关闭导入直接返回主界面，不恢复已丢弃的设置草稿。
         self.layer.close();
     }
     pub(crate) fn save_settings(&mut self) {
+        let restart_required = settings_restart_required(&self.settings, &self.settings_draft);
         self.settings_errors = self.settings_draft.validate().err().unwrap_or_default();
         if !self.settings_errors.is_empty() {
             self.settings_status = Some("请检查下方标出的设置项".into());
@@ -362,9 +397,22 @@ impl Desktop {
                 self.invalidate_translation();
                 self.translate_worker = None;
                 self.trim_history();
-                self.settings_status = Some("已保存，重启后生效".into());
+                self.settings_discard_confirm = false;
+                // 只有模型档位、模型目录与线程数需要重启；其余设置保存后立即生效。
+                self.settings_status = Some(if restart_required {
+                    "已保存，重启后生效".into()
+                } else {
+                    "已保存，立即生效".into()
+                });
             }
             Err(error) => self.settings_status = Some(format!("保存设置失败：{error}")),
         }
     }
+}
+
+/// 与保存提示和字段“需重启”标记保持一致：仅这三项在重启后生效。
+fn settings_restart_required(before: &settings::Settings, after: &settings::Settings) -> bool {
+    before.model != after.model
+        || before.directory != after.directory
+        || before.cpu_threads != after.cpu_threads
 }
