@@ -19,6 +19,8 @@ class InstallerShortcutTests(unittest.TestCase):
         self.assertTrue(self.raw.startswith(b"\xef\xbb\xbf"), "NSIS must parse Chinese names as UTF-8")
         self.assertIn('!define ShortcutName "天若 OCR.lnk"', self.text)
         self.assertIn('!define UninstallShortcutName "卸载天若 OCR.lnk"', self.text)
+        self.assertIn('!define LegacyShortcutName "澶╄嫢 OCR.lnk"', self.text)
+        self.assertIn('!define LegacyUninstallShortcutName "鍗歌浇澶╄嫢 OCR.lnk"', self.text)
 
     def test_per_user_install_context_is_explicit(self) -> None:
         self.assertIn("RequestExecutionLevel user", self.text)
@@ -58,11 +60,15 @@ class InstallerShortcutTests(unittest.TestCase):
         self.assertIn('Delete "$DESKTOP\\${ShortcutName}"', uninstall)
         self.assertIn('Delete "$SMPROGRAMS\\${ShortcutName}"', uninstall)
         self.assertIn('Delete "$SMPROGRAMS\\${UninstallShortcutName}"', uninstall)
+        self.assertIn('Delete "$SMPROGRAMS\\TianruoOCR\\${LegacyShortcutName}"', uninstall)
+        self.assertIn('Delete "$SMPROGRAMS\\TianruoOCR\\${LegacyUninstallShortcutName}"', uninstall)
         self.assertIn('RMDir "$SMPROGRAMS\\TianruoOCR"', uninstall)
         self.assertNotIn('RMDir /r "$SMPROGRAMS\\TianruoOCR"', uninstall)
 
     def test_install_cleans_legacy_start_menu_folder(self) -> None:
         self.assertIn('RMDir "$SMPROGRAMS\\TianruoOCR"', self.text)
+        self.assertIn('Delete "$SMPROGRAMS\\TianruoOCR\\${LegacyShortcutName}"', self.text)
+        self.assertIn('Delete "$SMPROGRAMS\\TianruoOCR\\${LegacyUninstallShortcutName}"', self.text)
         self.assertNotIn('RMDir /r "$SMPROGRAMS\\TianruoOCR"', self.text)
         self.assertNotIn('CreateShortcut "$SMPROGRAMS\\TianruoOCR\\', self.text)
 

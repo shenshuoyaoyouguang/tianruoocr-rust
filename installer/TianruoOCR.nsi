@@ -13,6 +13,8 @@ Name "TianruoOCR"
 !define IconFile "..\apps\desktop\assets\icon\tianruo-ocr.ico"
 !define ShortcutName "天若 OCR.lnk"
 !define UninstallShortcutName "卸载天若 OCR.lnk"
+!define LegacyShortcutName "澶╄嫢 OCR.lnk"
+!define LegacyUninstallShortcutName "鍗歌浇澶╄嫢 OCR.lnk"
 
 OutFile "${OutputExe}"
 InstallDir "$LOCALAPPDATA\Programs\TianruoOCR"
@@ -60,6 +62,8 @@ Section "主程序" SEC_MAIN
   ; 清理旧版本放在 TianruoOCR 子目录里的开始菜单快捷方式，避免升级后出现重复入口。
   Delete "$SMPROGRAMS\TianruoOCR\${ShortcutName}"
   Delete "$SMPROGRAMS\TianruoOCR\${UninstallShortcutName}"
+  Delete "$SMPROGRAMS\TianruoOCR\${LegacyShortcutName}"
+  Delete "$SMPROGRAMS\TianruoOCR\${LegacyUninstallShortcutName}"
   RMDir "$SMPROGRAMS\TianruoOCR"
 
   CreateShortcut "$SMPROGRAMS\${ShortcutName}" "$INSTDIR\tianruo-desktop.exe" "" "$INSTDIR\tianruo-ocr.ico" 0
@@ -109,6 +113,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${UninstallShortcutName}"
   Delete "$SMPROGRAMS\TianruoOCR\${ShortcutName}"
   Delete "$SMPROGRAMS\TianruoOCR\${UninstallShortcutName}"
+  Delete "$SMPROGRAMS\TianruoOCR\${LegacyShortcutName}"
+  Delete "$SMPROGRAMS\TianruoOCR\${LegacyUninstallShortcutName}"
   RMDir "$SMPROGRAMS\TianruoOCR"
 
   Delete "$INSTDIR\tianruo-desktop.exe"
