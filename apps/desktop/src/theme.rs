@@ -2,11 +2,15 @@
 //!
 //! 尺寸、字号和行高均为逻辑点，由 egui 按屏幕缩放统一换算。
 //! 修改令牌时须同步核对本模块的颜色、几何、阴影及 WCAG 对比度测试。
-//! TEXT_TERTIARY 经主代理批准从 #64748B 调深为 #627289，保证对白底和窗口底均达 4.5:1；
+//! TEXT_TERTIARY 调深为 #5F6F85，在 SURFACE、CANVAS、N25、N100 上均达到 4.5:1；
+//! TEXT_DISABLED 调深为 #7C8BA1；新增 BORDER_CONTROL(#7C8BA1) 作为输入框、次要按钮
+//! 与 Switch 关轨的控件边界色，对 SURFACE 3.46:1、对 CANVAS 3.23:1；
+//! FOCUS_RING 改用 PRIMARY_700(#1D4ED8)，并配合 FOCUS_GAP 组成双环焦点指示。
 //! DANGER_FG 以 §7.2 的 #B91B1C 为准，见 CONTRACTS.md 的 2027-01-01 批准记录。
 //!
 //! 参考代码外的令牌：OVERLAY_DIM、MODAL_DIM、MATCH_BG、MATCH_CURRENT_BG、
-//! MATCH_CURRENT_BORDER、FOCUS_RING/FOCUS_RING_WIDTH、SPACE_1/2/3/4/5/6/8、
+//! MATCH_CURRENT_BORDER、BORDER_CONTROL、FOCUS_RING/FOCUS_GAP/FOCUS_RING_WIDTH、
+//! SPACE_1/2/3/4/5/6/8、
 //! BTN_LG/MD/SM、PRIMARY_400、INFO_FG/BG/BD/SOLID、DANGER_DETAIL_FG/TITLE_FG、DIVIDER。
 //! egui 的 TextStyles 只保存字号和字体，不能单独保存行高；
 //! style_editor() 为 15 点，消费方用 RichText::line_height 或 TextFormat::line_height
@@ -24,8 +28,8 @@ pub const PRIMARY_50: Color32 = Color32::from_rgb(0xEF, 0xF6, 0xFF);
 pub const PRIMARY_100: Color32 = Color32::from_rgb(0xDB, 0xEA, 0xFE);
 /// 品牌浅描边。
 pub const PRIMARY_200: Color32 = Color32::from_rgb(0xBF, 0xDB, 0xFE);
-/// 品牌焦点外环色。
-#[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
+/// 品牌浅色点缀（信息提示图标）；焦点外环已改用 PRIMARY_700。
+#[allow(dead_code)] // 供 toast 图标与后续图形点缀消费。
 pub const PRIMARY_300: Color32 = Color32::from_rgb(0x93, 0xC5, 0xFD);
 /// 留给可选深色主题的图标色；v1 不提供切换入口。
 #[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
@@ -51,12 +55,15 @@ pub const CANVAS: Color32 = Color32::from_rgb(0xF5, 0xF7, 0xFA);
 pub const N100: Color32 = Color32::from_rgb(0xF1, 0xF5, 0xF9);
 /// 卡片描边与区块分割线。
 pub const BORDER: Color32 = Color32::from_rgb(0xE2, 0xE8, 0xF0);
-/// 输入框与次要按钮描边。
+/// 卡片内的次级描边（弱分割、装饰性边界），不用于交互控件轮廓。
+#[allow(dead_code)] // 保留设计令牌，供弱描边与分区使用；交互控件边界改用 BORDER_CONTROL。
 pub const BORDER_STRONG: Color32 = Color32::from_rgb(0xCB, 0xD5, 0xE1);
-/// 禁用态与占位文字色，不用于普通说明。
-pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x94, 0xA3, 0xB8);
-/// 经批准调深的辅助说明文字色，在 SURFACE 与 CANVAS 上均达到 4.5:1。
-pub const TEXT_TERTIARY: Color32 = Color32::from_rgb(0x62, 0x72, 0x89);
+/// 控件边界色：输入框、次要按钮与 Switch 关轨；对 SURFACE 3.46:1、对 CANVAS 3.23:1。
+pub const BORDER_CONTROL: Color32 = Color32::from_rgb(0x7C, 0x8B, 0xA1);
+/// 禁用态与占位文字色，不用于普通说明（禁用内容不受 4.5:1 约束）。
+pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x7C, 0x8B, 0xA1);
+/// 辅助说明文字色，在 SURFACE、CANVAS、N25、N100 上均达到 4.5:1。
+pub const TEXT_TERTIARY: Color32 = Color32::from_rgb(0x5F, 0x6F, 0x85);
 /// 次要文字色。
 #[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x47, 0x55, 0x69);
@@ -130,11 +137,11 @@ pub const MATCH_CURRENT_BG: Color32 = Color32::from_rgb(0xFC, 0xD3, 0x4D);
 /// 当前查找命中的内描边。
 #[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
 pub const MATCH_CURRENT_BORDER: Color32 = Color32::from_rgb(0xF5, 0x9E, 0x0B);
-/// 焦点外环颜色。
-#[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
-pub const FOCUS_RING: Color32 = PRIMARY_300;
-/// 焦点外环宽度。
-#[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
+/// 焦点外环颜色：使用 PRIMARY_700 深蓝，对 SURFACE 6.70:1、对 CANVAS 6.24:1。
+pub const FOCUS_RING: Color32 = PRIMARY_700;
+/// 焦点间隙环颜色：与表面同色，绘制在控件外侧 2 点处，在控件与外环之间形成净空。
+pub const FOCUS_GAP: Color32 = SURFACE;
+/// 焦点环宽度：间隙环与外环均为 2 点。
 pub const FOCUS_RING_WIDTH: f32 = 2.0;
 /// 卡片内部细分割线。
 #[allow(dead_code)] // T01：公共令牌供后续 UI 任务消费，当前启动样式尚未使用。
@@ -265,13 +272,13 @@ pub fn apply(ctx: &egui::Context) {
     w.noninteractive.corner_radius = CornerRadius::same(R_SM);
     w.inactive.bg_fill = N100;
     w.inactive.weak_bg_fill = SURFACE;
-    w.inactive.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
+    w.inactive.bg_stroke = Stroke::new(1.0, BORDER_CONTROL);
     w.inactive.fg_stroke = Stroke::new(1.5, TEXT_PRIMARY);
     w.inactive.corner_radius = CornerRadius::same(R_SM);
     w.inactive.expansion = 0.0;
     w.hovered.bg_fill = N100;
     w.hovered.weak_bg_fill = N25;
-    w.hovered.bg_stroke = Stroke::new(1.0, TEXT_DISABLED);
+    w.hovered.bg_stroke = Stroke::new(1.0, TEXT_TERTIARY);
     w.hovered.fg_stroke = Stroke::new(1.5, TEXT_PRIMARY);
     w.hovered.corner_radius = CornerRadius::same(R_SM);
     w.hovered.expansion = 0.0;
@@ -346,8 +353,9 @@ mod tests {
             (N100, [241, 245, 249]),
             (BORDER, [226, 232, 240]),
             (BORDER_STRONG, [203, 213, 225]),
-            (TEXT_DISABLED, [148, 163, 184]),
-            (TEXT_TERTIARY, [98, 114, 137]),
+            (BORDER_CONTROL, [124, 139, 161]),
+            (TEXT_DISABLED, [124, 139, 161]),
+            (TEXT_TERTIARY, [95, 111, 133]),
             (TEXT_SECONDARY, [71, 85, 105]),
             (TEXT_PRIMARY, [15, 23, 42]),
             (SUCCESS_FG, [21, 128, 61]),
@@ -371,7 +379,8 @@ mod tests {
             (MATCH_BG, [253, 230, 138]),
             (MATCH_CURRENT_BG, [252, 211, 77]),
             (MATCH_CURRENT_BORDER, [245, 158, 11]),
-            (FOCUS_RING, [147, 197, 253]),
+            (FOCUS_RING, [29, 78, 216]),
+            (FOCUS_GAP, [255, 255, 255]),
             (DIVIDER, [238, 242, 247]),
         ];
         for (color, [r, g, b]) in colors {
@@ -451,7 +460,7 @@ mod tests {
     #[test]
     fn text_and_primary_button_meet_wcag_aa_contrast() {
         for foreground in [TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY] {
-            for background in [SURFACE, CANVAS] {
+            for background in [SURFACE, CANVAS, N25, N100] {
                 let ratio = contrast_ratio(foreground, background);
                 assert!(ratio >= 4.5, "{foreground:?}/{background:?}: {ratio}");
             }
@@ -459,6 +468,24 @@ mod tests {
         assert!(contrast_ratio(PRIMARY_600, SURFACE) >= 4.5);
         // PRIMARY_500 仅用于图形点缀，不作为普通字号文字。
         assert!(contrast_ratio(PRIMARY_500, SURFACE) >= 3.0);
+    }
+
+    #[test]
+    fn control_borders_and_focus_ring_meet_wcag_non_text_contrast() {
+        // 输入框、次要按钮与 Switch 关轨的边界在两种主要底色上均达到 3:1。
+        for background in [SURFACE, CANVAS] {
+            let border = contrast_ratio(BORDER_CONTROL, background);
+            assert!(border >= 3.0, "BORDER_CONTROL/{background:?}: {border}");
+            let ring = contrast_ratio(FOCUS_RING, background);
+            assert!(ring >= 3.0, "FOCUS_RING/{background:?}: {ring}");
+        }
+        // 焦点外环在所有浅色底上都应清晰可辨。
+        for background in [N25, N100] {
+            let ring = contrast_ratio(FOCUS_RING, background);
+            assert!(ring >= 3.0, "FOCUS_RING/{background:?}: {ring}");
+        }
+        // 焦点间隙环必须与表面同色，才能在控件与深蓝外环之间留出净空。
+        assert_eq!(FOCUS_GAP, SURFACE);
     }
 
     #[test]
@@ -511,14 +538,14 @@ mod tests {
                 &visuals.widgets.inactive,
                 N100,
                 SURFACE,
-                BORDER_STRONG,
+                BORDER_CONTROL,
                 TEXT_PRIMARY,
             ),
             (
                 &visuals.widgets.hovered,
                 N100,
                 N25,
-                TEXT_DISABLED,
+                TEXT_TERTIARY,
                 TEXT_PRIMARY,
             ),
             (

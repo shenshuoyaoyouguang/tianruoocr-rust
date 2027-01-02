@@ -75,12 +75,14 @@ pub fn switch(ui: &mut Ui, label: &str, value: &mut bool) -> Response {
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *value, label)
     });
+    // 开启态用主色实心；关闭态轨道用 BORDER_CONTROL，保证与表面及白色滑块均有 3:1 边界；
+    // 禁用态保持更弱的 BORDER，明确不可交互。
     let fill = if !ui.is_enabled() {
         BORDER
     } else if *value {
         PRIMARY_600
     } else {
-        BORDER_STRONG
+        BORDER_CONTROL
     };
     ui.painter().rect_filled(rect, 10, fill);
     let x = if *value {

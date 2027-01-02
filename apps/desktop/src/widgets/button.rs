@@ -74,7 +74,8 @@ pub(super) fn palette(
         ),
         ButtonKind::Secondary => (
             if down || hover { N100 } else { SURFACE },
-            BORDER_STRONG,
+            // 次要按钮边界使用 BORDER_CONTROL，对白底与画布均达到 3:1 非文本对比度。
+            BORDER_CONTROL,
             TEXT_PRIMARY,
         ),
         ButtonKind::Ghost => (
@@ -93,10 +94,21 @@ pub(super) fn palette(
         ),
     }
 }
+/// 键盘焦点双环：先铺表面色间隙环，再绘制深蓝外环；只绘制、不改变控件尺寸与响应。
 pub(super) fn focus_ring(ui: &Ui, response: &Response) {
     if response.has_focus() {
+        // 间隙环位于控件外侧 2 点处，用表面色隔开控件边界与焦点外环。
+        let gap = response.rect.expand(FOCUS_RING_WIDTH);
         ui.painter().rect_stroke(
-            response.rect.expand(1.0 + FOCUS_RING_WIDTH / 2.0),
+            gap,
+            R_SM,
+            Stroke::new(FOCUS_RING_WIDTH, FOCUS_GAP),
+            StrokeKind::Middle,
+        );
+        // 外环位于控件外侧 4 点处，使用 PRIMARY_700，先画间隙环再画外环以保证可见。
+        let outer = response.rect.expand(FOCUS_RING_WIDTH * 2.0);
+        ui.painter().rect_stroke(
+            outer,
             R_SM,
             Stroke::new(FOCUS_RING_WIDTH, FOCUS_RING),
             StrokeKind::Middle,

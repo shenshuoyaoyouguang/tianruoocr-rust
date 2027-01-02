@@ -88,6 +88,13 @@ fn button_hover_pressed_palette_and_keyboard_focus_ring() {
         super::button::palette(ButtonKind::Primary, true, false).0,
         theme::PRIMARY_800
     );
+    // 次要按钮在默认、悬停与按下状态都使用高对比控件边界色。
+    for (down, hover) in [(false, false), (false, true), (true, true)] {
+        assert_eq!(
+            super::button::palette(ButtonKind::Secondary, down, hover).1,
+            theme::BORDER_CONTROL
+        );
+    }
     let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
         |ui, state: &mut (bool, bool)| {
             theme::apply(ui.ctx());
@@ -103,6 +110,25 @@ fn button_hover_pressed_palette_and_keyboard_focus_ring() {
     h.run();
     assert!(h.state().1);
     assert!(h.output().shapes.iter().any(|s| matches!(&s.shape,egui::epaint::Shape::Rect(r) if r.stroke.color==theme::FOCUS_RING && r.stroke.width==2.0)));
+    // 焦点双环：紧邻控件是 2 点表面色间隙环，其外再隔 2 点为 2 点深蓝外环。
+    let mut gap_rect = None;
+    let mut outer_rect = None;
+    for shape in &h.output().shapes {
+        if let egui::epaint::Shape::Rect(r) = &shape.shape
+            && r.stroke.width == 2.0
+        {
+            if r.stroke.color == theme::FOCUS_GAP {
+                gap_rect = Some(r.rect);
+            } else if r.stroke.color == theme::FOCUS_RING {
+                outer_rect = Some(r.rect);
+            }
+        }
+    }
+    let gap_rect = gap_rect.expect("缺少表面色焦点间隙环");
+    let outer_rect = outer_rect.expect("缺少深蓝焦点外环");
+    assert_eq!(gap_rect.center(), outer_rect.center());
+    assert!((outer_rect.width() - gap_rect.width() - 4.0).abs() < 0.01);
+    assert!((outer_rect.height() - gap_rect.height() - 4.0).abs() < 0.01);
     h.key_press(egui::Key::Space);
     h.run();
     assert!(h.state().0);
@@ -548,6 +574,65 @@ fn switch_keyboard_disabled_and_numeric_invalid_input() {
     h.key_press(egui::Key::Enter);
     h.run();
     assert!((1..=10).contains(&h.state().2));
+}
+
+#[test]
+fn switch_track_uses_control_border_when_off_and_primary_when_on() {
+    // 关闭态轨道用 BORDER_CONTROL，与白色滑块及表面均有 3:1 边界；开启态保持主色。
+    for (initial, expected) in [(false, theme::BORDER_CONTROL), (true, theme::PRIMARY_600)] {
+        let mut h = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                theme::apply(ui.ctx());
+                let mut value = initial;
+                switch(ui, "开关", &mut value);
+            });
+        h.run();
+        let tracks: Vec<_> = painted_rects(&h.output().shapes)
+            .into_iter()
+            .filter(|r| {
+                (r.rect.width() - 36.0).abs() < 0.01 && (r.rect.height() - 20.0).abs() < 0.01
+            })
+            .map(|r| r.fill)
+            .filter(|fill| *fill != theme::CANVAS)
+            .collect();
+        assert_eq!(tracks, vec![expected], "initial={initial}");
+        assert!(!tracks.contains(&theme::BORDER_STRONG));
+    }
+    // 禁用态不跟随开启/关闭变色，保持弱边界 BORDER，明确不可交互。
+    let mut h = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+        theme::apply(ui.ctx());
+        ui.add_enabled_ui(false, |ui| {
+            let mut value = false;
+            switch(ui, "禁用开关", &mut value);
+        });
+    });
+    h.run();
+    let tracks: Vec<_> = painted_rects(&h.output().shapes)
+        .into_iter()
+        .filter(|r| (r.rect.width() - 36.0).abs() < 0.01 && (r.rect.height() - 20.0).abs() < 0.01)
+        .map(|r| r.fill)
+        .filter(|fill| *fill != theme::CANVAS)
+        .collect();
+    assert_eq!(tracks.len(), 1, "禁用开关应完成绘制: {tracks:?}");
+    let track = tracks[0];
+    assert_ne!(track, theme::BORDER_CONTROL);
+    assert_ne!(track, theme::PRIMARY_600);
+    if track.a() == 255 {
+        assert_eq!(track, theme::BORDER);
+    } else {
+        // 禁用 UI 会整体乘以不透明度；按 alpha 还原后应与 BORDER 一致。
+        let [r, g, b, a] = track.to_array();
+        let normalize = |channel: u8| (f32::from(channel) * 255.0 / f32::from(a)).round() as i32;
+        let [er, eg, eb, _] = theme::BORDER.to_array();
+        for (actual, want) in [
+            (normalize(r), i32::from(er)),
+            (normalize(g), i32::from(eg)),
+            (normalize(b), i32::from(eb)),
+        ] {
+            assert!((actual - want).abs() <= 1, "{track:?}");
+        }
+    }
 }
 
 #[test]
