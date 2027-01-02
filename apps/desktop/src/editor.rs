@@ -215,7 +215,8 @@ impl Desktop {
                             self.search.reset();
                         }
                         // 输入框已应用本帧文本/粘贴事件后再处理 Enter，避免同帧“输入 + Enter”
-                        // 用旧查询词跳转或留下旧词选区；单行框遇 Enter 会主动失焦，这里交还焦点。
+                        // 用旧查询词跳转或留下旧词选区；查找框 return_key(None) 后，
+                        // Enter 由这里统一消费，若焦点意外丢失再还焦查找框。
                         if query_focused {
                             if ui.input_mut(|input| {
                                 input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
