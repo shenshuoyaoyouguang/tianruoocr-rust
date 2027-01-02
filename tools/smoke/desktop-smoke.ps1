@@ -9,7 +9,7 @@
       2. startup with official PP-OCRv6 small models -> engine ready;
       3. OLE drag-and-drop of a PNG onto the window -> OCR text in the editor,
          "copy all" -> clipboard matches;
-      4. global hotkey Ctrl+Shift+F4 -> fullscreen selection overlay -> Esc cancels;
+      4. 全局快捷键 Ctrl+Shift+F4 -> 透明框选就绪 -> Esc 取消；
       5. selection drag over a known image on the desktop -> cropped OCR text;
       6. closing the window keeps the process alive in the tray.
 
@@ -88,6 +88,8 @@ public class TW {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hWnd, string name);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
@@ -117,6 +119,17 @@ public class TW {
       return true;
     }, IntPtr.Zero);
     found = f; return ok;
+  }
+  public static IntPtr FindSelection(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != pid) return true;
+      var name = new StringBuilder(256); GetClassName(h, name, 256);
+      if (name.ToString() == "TianruoScreenSelection" && GetProp(h, "TianruoSelectionReady") == new IntPtr(1)) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
   }
   public static bool RectOfVisible(uint pid, out RECT found) {
     RECT f = new RECT(); bool ok = false;
@@ -322,12 +335,15 @@ function Clear-Editor($Window) {
     return $true
 }
 
-function Get-OverlayRect([int]$ProcessId, [int]$ScreenW, [int]$ScreenH, [int]$TimeoutMs) {
+function Get-SelectionReady([int]$ProcessId, [int]$TimeoutMs) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        $r = New-Object TW+RECT
-        if ([TW]::FindCovering([uint32]$ProcessId, [int]($ScreenW * 0.9), [int]($ScreenH * 0.9), [ref]$r)) {
-            return @{ Rect = $r; ElapsedMs = $sw.ElapsedMilliseconds }
+        $hwnd = [TW]::FindSelection([uint32]$ProcessId)
+        if ($hwnd -ne [IntPtr]::Zero) {
+            $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $r = New-Object TW+RECT
+            $r.Left = $screen.Left; $r.Top = $screen.Top; $r.Right = $screen.Right; $r.Bottom = $screen.Bottom
+            return @{ Handle = $hwnd; Rect = $r; ElapsedMs = $sw.ElapsedMilliseconds }
         }
         Start-Sleep -Milliseconds 60
     }
@@ -449,8 +465,8 @@ try {
             if ($app.HasExited) { throw "app exited before hotkey test" }
             Set-AppForeground $app.Id
             [TWInput]::Chord([byte[]]@(0x11, 0x10), 0x73)
-            $found = Get-OverlayRect $app.Id $primary.Width $primary.Height 8000
-            if ($null -eq $found) { throw "Ctrl+Shift+F4 did not bring up a fullscreen selection overlay within 8s" }
+            $found = Get-SelectionReady $app.Id 8000
+            if ($null -eq $found) { throw "Ctrl+Shift+F4 之后 8 秒内未进入框选就绪状态" }
             $r = $found.Rect
             Say ("  overlay rect=({0},{1})-({2},{3}) w={4} h={5} after {6} ms" -f $r.Left, $r.Top, $r.Right, $r.Bottom, ($r.Right - $r.Left), ($r.Bottom - $r.Top), $found.ElapsedMs)
 
@@ -458,8 +474,7 @@ try {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $restored = $false
             while ($sw.ElapsedMilliseconds -lt 6000) {
-                $overlay = New-Object TW+RECT
-                $stillOverlay = [TW]::FindCovering([uint32]$app.Id, [int]($primary.Width * 0.9), [int]($primary.Height * 0.9), [ref]$overlay)
+                $stillOverlay = [TW]::FindSelection([uint32]$app.Id) -ne [IntPtr]::Zero
                 $small = New-Object TW+RECT
                 $hasSmall = $false
                 if ([TW]::RectOfVisible([uint32]$app.Id, [ref]$small)) {
@@ -473,7 +488,7 @@ try {
             $after = Get-Snapshot $win
             if ((($after.Texts -join " | ") -match "截图失败")) { throw ("capture error shown after Esc: " + ($after.Texts -join " | ")) }
             $overlayOk = $true
-            Record "PASS" $stepName ("overlay fullscreen after hotkey (" + $found.ElapsedMs + " ms); Esc restored window after " + $sw.ElapsedMilliseconds + " ms; editor kept >>>" + (Normalize $after.Edit).Replace("`n", " / ") + "<<<")
+            Record "PASS" $stepName ("框选输入已就绪（" + $found.ElapsedMs + " ms）；Esc 后主窗口恢复，用时 " + $sw.ElapsedMilliseconds + " ms；编辑内容 >>>" + (Normalize $after.Edit).Replace("`n", " / ") + "<<<")
         } catch {
             Record "FAIL" $stepName $_.Exception.Message
         }
@@ -498,21 +513,20 @@ try {
 
                 Set-AppForeground $app.Id
                 [TWInput]::Chord([byte[]]@(0x11, 0x10), 0x73)
-                $found = Get-OverlayRect $app.Id $primary.Width $primary.Height 8000
-                if ($null -eq $found) { throw "overlay did not appear for selection drag" }
+                $found = Get-SelectionReady $app.Id 8000
+                if ($null -eq $found) { throw "拖动前框选输入未就绪" }
                 $r = $found.Rect
                 $ow = $r.Right - $r.Left; $oh = $r.Bottom - $r.Top
                 Say ("  overlay {0}x{1} at ({2},{3}) primary={4}x{5}" -f $ow, $oh, $r.Left, $r.Top, $primary.Width, $primary.Height)
                 if ([Math]::Abs($ow - $primary.Width) -gt 2 -or [Math]::Abs($oh - $primary.Height) -gt 2 -or $r.Left -ne 0 -or $r.Top -ne 0) {
                     [TWInput]::Vk(0x1B, $false); Start-Sleep -Milliseconds 60; [TWInput]::Vk(0x1B, $true); Start-Sleep -Milliseconds 500
-                    throw ("overlay does not match the primary screen 1:1 (mixed DPI or multi-monitor scaling); expected " + $primary.Width + "x" + $primary.Height + " at 0,0")
+                    throw ("真实虚拟桌面与单屏夹具坐标不一致；预期 " + $primary.Width + "x" + $primary.Height + " at 0,0")
                 }
 
                 $pad = 40
                 $x0 = [Math]::Max(0, $tx - $pad); $y0 = [Math]::Max(0, $ty - $pad)
                 $x1 = [Math]::Min($primary.Width - 1, $tx + $fixtureW + $pad); $y1 = [Math]::Min($primary.Height - 1, $ty + $fixtureH + $pad)
-                # The selection popup is a native topmost window over the virtual desktop:
-                # mouse coordinates are physical screen pixels, so drag at screen coordinates.
+                # 拖动坐标来自真实桌面夹具，控制窗口始终隐藏且没有可用矩形。
                 Say ("  drag screen ({0},{1})->({2},{3}) on the selection popup" -f $x0, $y0, $x1, $y1)
 
                 [void][TW]::SetCursorPos($x0, $y0); Start-Sleep -Milliseconds 150
@@ -533,9 +547,7 @@ try {
                 Save-UiaDump $res.Snapshot (Join-Path $OutDir "selection-uia.txt")
                 $selText = Normalize $res.Snapshot.Edit
                 if (-not $res.Matched) {
-                    # make sure the overlay is not still up before failing
-                    $ov = New-Object TW+RECT
-                    $still = [TW]::FindCovering([uint32]$app.Id, [int]($primary.Width * 0.9), [int]($primary.Height * 0.9), [ref]$ov)
+                    $still = [TW]::FindSelection([uint32]$app.Id) -ne [IntPtr]::Zero
                     throw ("selected region did not OCR to the fixture text after " + $res.ElapsedMs + " ms; stillOverlay=" + $still + "; editor >>>" + $selText + "<<<; texts: " + ($res.Snapshot.Texts -join " | "))
                 }
                 Record "PASS" $stepName ("drag-selected ({0},{1})->({2},{3}) OCRed to >>>{4}<<< after {5} ms" -f $x0, $y0, $x1, $y1, ($selText -replace "`n", " / "), $res.ElapsedMs)

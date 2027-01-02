@@ -108,7 +108,7 @@ pub fn select_screen_region(
 }
 
 #[cfg(any(windows, test))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScreenBounds {
     origin: Point,
     width: i32,
@@ -117,7 +117,7 @@ struct ScreenBounds {
 
 #[cfg(any(windows, test))]
 impl ScreenBounds {
-    // Mouse messages carry physical screen coordinates, including negative origins.
+    #[cfg(test)]
     fn local_point(&self, screen: Point) -> Point {
         Point {
             x: screen.x.saturating_sub(self.origin.x).clamp(0, self.width),
@@ -315,3 +315,11 @@ mod tests {
         ));
     }
 }
+
+#[cfg(any(windows, test))]
+mod selection_state;
+
+#[cfg(windows)]
+mod selection_input;
+#[cfg(windows)]
+mod selection_outline;
