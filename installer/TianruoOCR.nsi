@@ -14,7 +14,6 @@ Name "TianruoOCR"
 OutFile "${OutputExe}"
 InstallDir "$LOCALAPPDATA\Programs\TianruoOCR"
 RequestExecutionLevel user
-SetShellVarContext current
 ShowInstDetails show
 ShowUnInstDetails show
 
@@ -32,6 +31,7 @@ VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "${AppVersion}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileDescription" "天若 OCR Windows x64 安装程序"
 
 Section "Install"
+  SetShellVarContext current
   SetOutPath "$INSTDIR"
   File /r "${StageDir}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -49,6 +49,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  SetShellVarContext current
   Delete "$SMPROGRAMS\TianruoOCR\天若 OCR.lnk"
   Delete "$SMPROGRAMS\TianruoOCR\卸载天若 OCR.lnk"
   RMDir "$SMPROGRAMS\TianruoOCR"
