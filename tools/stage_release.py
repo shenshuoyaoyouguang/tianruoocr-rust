@@ -98,16 +98,8 @@ def prepare_release(destination, version, target, artifacts, licenses=None):
         (prepared / RECORD).write_text(
             json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8", newline="\n"
         )
-        destination.mkdir()
-        try:
-            # Destination was checked absent above. `rename` also fails closed if a publisher wins the race.
-            os.rename(prepared, destination)
-        except OSError:
-            try:
-                destination.rmdir()
-            except OSError:
-                pass
-            raise
+        # Destination was checked absent above. `rename` also fails closed if a publisher wins the race.
+        os.rename(prepared, destination)
 
 
 def finalize_release(root, signature):
