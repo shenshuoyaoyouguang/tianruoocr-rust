@@ -211,7 +211,7 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $installer = Get-ChildItem -LiteralPath release-assets -Filter 'TianruoOCR-v*-win-x64-setup.exe' | Select-Object -First 1
           if (-not $installer) { throw 'Signed installer artifact was not found' }
-          gh release create $tag $installer.FullName `
+          gh release create --repo zhusha483611-glitch/tianruoocr-rust $tag $installer.FullName `
             release-assets/release-record.json release-assets/release-record.sig `
             release-assets/SHA256SUMS `
             --verify-tag --generate-notes --latest --title "TianruoOCR $tag"
