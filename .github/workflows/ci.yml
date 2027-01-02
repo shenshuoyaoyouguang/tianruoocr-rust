@@ -45,7 +45,9 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Python model and benchmark tooling tests
-        run: python -m unittest discover -s tools
+        run: |
+          python -m pip install --requirement tools/requirements-release-signing.txt
+          python -m unittest discover -s tools
 
       - name: Check offline ONNX dependency features (Linux target)
         shell: pwsh

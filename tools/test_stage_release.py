@@ -94,7 +94,10 @@ class ReleaseKitTests(unittest.TestCase):
         kit = self.root / "kit"
         self.prepare_and_finalize(kit)
         (kit / "desktop.exe").unlink()
-        (kit / "desktop.exe").symlink_to(self.binary)
+        try:
+            (kit / "desktop.exe").symlink_to(self.binary)
+        except OSError as error:
+            self.skipTest(f"symlinks are unavailable on this runner: {error}")
         with self.assertRaisesRegex(ValueError, "symbolic links are not allowed"):
             self.verify(kit)
 

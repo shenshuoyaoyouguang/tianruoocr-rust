@@ -100,7 +100,8 @@ def prepare_release(destination, version, target, artifacts, licenses=None):
         )
         destination.mkdir()
         try:
-            os.replace(prepared, destination)
+            # Destination was checked absent above. `rename` also fails closed if a publisher wins the race.
+            os.rename(prepared, destination)
         except OSError:
             try:
                 destination.rmdir()
