@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::shell;
 use crate::{
     Desktop, Engine, settings,
     state::{EngineFailure, EnginePhase},
@@ -55,6 +57,8 @@ impl Desktop {
         #[cfg(windows)]
         {
             app.shell = shell::Shell::start();
+            #[cfg(not(test))]
+            app.begin_update_check();
         }
         app.reload_engine(Engine::load);
         app

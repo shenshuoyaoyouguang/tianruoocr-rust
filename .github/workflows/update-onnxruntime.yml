@@ -1,0 +1,83 @@
+name: Update ONNX Runtime
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-onnxruntime
+  cancel-in-progress: false
+
+jobs:
+  check-and-propose:
+    name: Check latest stable x64 CPU runtime and open a tested PR
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Refresh version and SHA-256 lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/update_onnxruntime.py
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting and Python tooling
+        run: |
+          cargo fmt --all -- --check
+          python -m unittest discover -s tools
+          python -m py_compile tools/ci/update_onnxruntime.py
+
+      - name: Check Rust lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Install the newly pinned ONNX Runtime
+        run: ./tools/ci/setup-onnxruntime.ps1
+
+      - name: Fetch pinned PP-OCRv6 models for runtime inference validation
+        shell: pwsh
+        run: |
+          ./tools/ci/fetch-paddlex-models.ps1 -Destination "$env:RUNNER_TEMP/paddlex-models"
+          @(
+            "TIANRUO_PADDLE_MODELS=$env:RUNNER_TEMP\paddlex-models"
+            "TIANRUO_OCR_MODEL=small"
+            "TIANRUO_OCR_FIXTURE=$env:GITHUB_WORKSPACE\apps\desktop\tests\fixtures\ocr_sample.png"
+          ) | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Run workspace tests against the candidate runtime
+        run: cargo test --workspace --locked
+
+      - name: Run real model inference tests against the candidate runtime
+        run: |
+          cargo test -p tianruo-desktop --locked -- --ignored
+          cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
+
+      - name: Build release binaries against the candidate runtime
+        run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Open or update the runtime pin PR
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ github.token }}
+          branch: automation/update-onnxruntime
+          delete-branch: true
+          commit-message: "build: update ONNX Runtime pin"
+          title: "build: update ONNX Runtime pin"
+          body: |
+            This PR updates the locked Windows x64 CPU ONNX Runtime archive and file hashes from the latest published stable GitHub release.
+
+            The updater validates GitHub's release asset SHA-256, the archive version, required file inventory, and x64 PE headers. Windows workspace tests and release builds ran against the candidate runtime before this PR was opened.

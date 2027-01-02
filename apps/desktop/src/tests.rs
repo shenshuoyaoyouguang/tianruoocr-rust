@@ -1649,6 +1649,7 @@ fn modal_browse_actions_are_emitted_without_opening_native_dialogs() {
                     &mut panels::settings_modal::SecretDraft::default(),
                     &[],
                     None,
+                    (None, None),
                 ) {
                     state.1 = Some(action);
                 }

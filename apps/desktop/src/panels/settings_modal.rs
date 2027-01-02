@@ -21,6 +21,10 @@ pub enum SettingsModalAction {
     Browse,
     TestTranslate,
     ClearSecret,
+    #[cfg(windows)]
+    CheckUpdate,
+    #[cfg(windows)]
+    InstallUpdate,
 }
 
 /// 设置窗口的密钥草稿：输入值不进入 `Settings`，只写凭据管理器。
@@ -137,7 +141,12 @@ pub fn show(
     secret: &mut SecretDraft,
     errors: &[FieldError],
     status: Option<&str>,
+    update: (Option<&str>, Option<&str>),
 ) -> Option<SettingsModalAction> {
+    #[cfg(windows)]
+    let (update_status, update_version) = update;
+    #[cfg(not(windows))]
+    let _ = update;
     use SettingsModalAction::*;
     modal(
         ctx,
@@ -453,6 +462,22 @@ pub fn show(
                         if widgets::secondary_button(ui, "从旧版天若 OCR 导入检测参数…").clicked()
                         {
                             action = Some(Import);
+                        }
+                        #[cfg(windows)]
+                        {
+                            ui.separator();
+                            ui.label(egui::RichText::new("软件更新").strong());
+                            ui.label(format!("当前版本 v{}", env!("CARGO_PKG_VERSION")));
+                            if let Some(status) = update_status {
+                                ui.label(status);
+                            }
+                            if let Some(version) = update_version {
+                                if widgets::primary_button(ui, &format!("下载并安装 v{version}")).clicked() {
+                                    action = Some(InstallUpdate);
+                                }
+                            } else if widgets::secondary_button(ui, "检查更新").clicked() {
+                                action = Some(CheckUpdate);
+                            }
                         }
                     })
                 });

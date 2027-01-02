@@ -1,0 +1,217 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-package:
+    name: Build and package Windows x64
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Require tag and workspace versions to match
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($metadata.packages | Where-Object name -eq 'tianruo-desktop' | Select-Object -First 1).version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Release tag $env:GITHUB_REF_NAME does not match desktop version v$version"
+          }
+
+      - name: Check formatting and Python release tooling
+        run: |
+          cargo fmt --all -- --check
+          python -m unittest discover -s tools
+
+      - name: Check Rust lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Install locked ONNX Runtime
+        run: ./tools/ci/setup-onnxruntime.ps1
+
+      - name: Fetch pinned PP-OCRv6 small models
+        shell: pwsh
+        run: |
+          ./tools/ci/fetch-paddlex-models.ps1 -Destination "$env:RUNNER_TEMP/paddlex-models"
+          @(
+            "TIANRUO_PADDLE_MODELS=$env:RUNNER_TEMP\paddlex-models"
+            "TIANRUO_OCR_MODEL=small"
+            "TIANRUO_OCR_FIXTURE=$env:GITHUB_WORKSPACE\apps\desktop\tests\fixtures\ocr_sample.png"
+          ) | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run real PP-OCRv6 inference tests
+        run: |
+          cargo test -p tianruo-desktop --locked -- --ignored
+          cargo test -p tianruo-paddle-ocr --test official --locked -- --ignored
+
+      - name: Build desktop and runtime probe
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tianruo-desktop
+          cargo build --release --locked --target x86_64-pc-windows-msvc -p tianruo-onnx --example probe
+
+      - name: Find Microsoft x64 CRT and stage portable app
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products * -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'Visual Studio installation was not found' }
+          $crtRoot = Join-Path $vs 'VC/Redist/MSVC'
+          $crt = Get-ChildItem -LiteralPath $crtRoot -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64/Microsoft.VC143.CRT' } |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'vcruntime140.dll') } |
+            Select-Object -First 1
+          if (-not $crt) { throw "Microsoft.VC143.CRT was not found under $crtRoot" }
+          ./tools/package-runtime.ps1 `
+            -OrtDir $env:ONNXRUNTIME_ROOT `
+            -CrtDir $crt `
+            -Model "$env:RUNNER_TEMP/paddlex-models/PP-OCRv6_small_det_onnx/inference.onnx" `
+            -Shape 1,3,736,736 `
+            -BuildDir target/x86_64-pc-windows-msvc/release `
+            -Destination target/windows-release
+          python tools/verify_models.py "$env:RUNNER_TEMP/paddlex-models" `
+            --size small --package target/windows-release `
+            --license models/LICENSE --notice models/NOTICE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bundle updater handoff and compile per-user installer
+        id: package
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          Copy-Item -LiteralPath tools/ci/apply-update.ps1 -Destination target/windows-release/apply-update.ps1
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          $installerDir = Join-Path $env:GITHUB_WORKSPACE 'target/installer'
+          New-Item -ItemType Directory -Force -Path $installerDir | Out-Null
+          $installerName = "TianruoOCR-v$version-win-x64-setup.exe"
+          & $compiler "/DAppVersion=$version" "/DStageDir=$env:GITHUB_WORKSPACE\target\windows-release" "/O$installerDir" "/F$installerName" installer/TianruoOCR.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed with exit code $LASTEXITCODE" }
+          $installer = Join-Path $installerDir $installerName
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Installer was not created' }
+
+          "installer=$installer" | Out-File -Append -FilePath $env:GITHUB_OUTPUT -Encoding utf8
+
+      - name: Upload unsigned build for isolated signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-release-${{ github.sha }}
+          path: |
+            target/installer/TianruoOCR-v*-win-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-release:
+    name: Sign release record in protected environment
+    needs: build-and-package
+    runs-on: windows-2022
+    environment: windows-production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install release-record signing dependency
+        run: python -m pip install --requirement tools/requirements-release-signing.txt
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-release-${{ github.sha }}
+          path: installer
+
+      - name: Require release-record signing key
+        shell: pwsh
+        env:
+          TIANRUO_RELEASE_SIGNING_KEY_B64: ${{ secrets.TIANRUO_RELEASE_SIGNING_KEY_B64 }}
+        run: |
+          if (-not $env:TIANRUO_RELEASE_SIGNING_KEY_B64) {
+            throw 'Set the TIANRUO_RELEASE_SIGNING_KEY_B64 secret in the windows-production environment.'
+          }
+
+      - name: Sign release record and write checksums
+        shell: pwsh
+        env:
+          TIANRUO_RELEASE_SIGNING_KEY_B64: ${{ secrets.TIANRUO_RELEASE_SIGNING_KEY_B64 }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          $installer = Get-ChildItem -LiteralPath installer -Filter 'TianruoOCR-v*-win-x64-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Unsigned installer artifact was not found' }
+          python tools/sign_release.py --installer $installer.FullName --version $version --output-dir installer
+          if ($LASTEXITCODE -ne 0) { throw 'Release record signing failed' }
+
+      - name: Upload signed release assets for isolated publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-${{ github.sha }}
+          path: |
+            installer/TianruoOCR-v*-win-x64-setup.exe
+            installer/release-record.json
+            installer/release-record.sig
+            installer/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish signed assets with a write-scoped token
+    needs: sign-release
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release-${{ github.sha }}
+          path: release-assets
+
+      - name: Publish GitHub Release with gh
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $installer = Get-ChildItem -LiteralPath release-assets -Filter 'TianruoOCR-v*-win-x64-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Signed installer artifact was not found' }
+          gh release create $tag $installer.FullName `
+            release-assets/release-record.json release-assets/release-record.sig `
+            release-assets/SHA256SUMS `
+            --verify-tag --generate-notes --latest --title "TianruoOCR $tag"
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }

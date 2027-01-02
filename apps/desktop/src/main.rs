@@ -17,6 +17,8 @@ mod settings;
 mod shell;
 mod state;
 mod theme;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod update;
 mod widgets;
 
 #[cfg(test)]
@@ -117,6 +119,14 @@ struct Desktop {
     translate_alert_body: Option<String>,
     settings_secret: panels::settings_modal::SecretDraft,
     translate_test: Option<Receiver<String>>,
+    #[cfg(windows)]
+    update_check: Option<Receiver<Result<Option<update::Release>, update::UpdateError>>>,
+    #[cfg(windows)]
+    update_download: Option<Receiver<Result<PathBuf, update::UpdateError>>>,
+    #[cfg(windows)]
+    update_release: Option<update::Release>,
+    #[cfg(windows)]
+    update_status: Option<String>,
     #[cfg(test)]
     translate_test_outcome: Option<Result<String, TranslateError>>,
     #[cfg(test)]
@@ -175,6 +185,14 @@ impl Default for Desktop {
             translate_alert_body: None,
             settings_secret: panels::settings_modal::SecretDraft::default(),
             translate_test: None,
+            #[cfg(windows)]
+            update_check: None,
+            #[cfg(windows)]
+            update_download: None,
+            #[cfg(windows)]
+            update_release: None,
+            #[cfg(windows)]
+            update_status: None,
             #[cfg(test)]
             translate_test_outcome: None,
             #[cfg(test)]

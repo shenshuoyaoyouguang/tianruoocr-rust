@@ -1,9 +1,9 @@
 # Build from the repository root on Windows:
 # cargo build --locked --release --target x86_64-pc-windows-msvc -p tianruo-desktop
 # cargo build --locked --release --target x86_64-pc-windows-msvc -p tianruo-onnx --example probe
-# Extract the Microsoft CPU ZIP below. Use the x64 Microsoft.VC143.CRT directory
+# Extract the version pinned in tools/ci/onnxruntime.lock.json. Use the x64 Microsoft.VC143.CRT directory
 # from Visual Studio's VC/Redist/MSVC tree and a single-input float32 smoke model.
-# ./tools/package-runtime.ps1 -OrtDir ./onnxruntime-win-x64-1.31.0 -CrtDir ./Microsoft.VC143.CRT -Model ./mul_1.onnx -Shape 3,2
+# ./tools/package-runtime.ps1 -OrtDir ./onnxruntime-win-x64-1.32.0 -CrtDir ./Microsoft.VC143.CRT -Model ./mul_1.onnx -Shape 3,2
 #
 # Windows race check: set a breakpoint on the Directory.Move line and run the
 # example with -Destination ./race-test in a fresh directory. At the breakpoint,
@@ -20,15 +20,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# T10：版本、来源与文件哈希须和 tools/ci/setup-onnxruntime.ps1 的归档哈希一起核对。
-$version = '1.31.0'
-$source = 'https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-win-x64-1.31.0.zip'
-$expected = @{
-    'lib/onnxruntime.dll' = '0c42dc4e278f0968fdf9ebf1b1e54a74c657a9942e70803e453c91993451cf4c'
-    'lib/onnxruntime_providers_shared.dll' = 'e45d471ea2a842b268c51291b96d53568b0dae10807f43d1fb7dc0eb84e83723'
-    'LICENSE' = 'c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674'
-    'ThirdPartyNotices.txt' = 'c53a76501ef60db6f865f20599f220761201ac4057683acefdab37d861b86622'
-}
+$lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ci/onnxruntime.lock.json') -Raw | ConvertFrom-Json
+$version = $lock.version
+$source = $lock.source_url
+$expected = $lock.files
 
 function Assert-X64([string]$Path) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -52,9 +47,9 @@ if ((Get-Content -LiteralPath "$OrtDir/VERSION_NUMBER" -Raw).Trim() -ne $version
 $modelPath = (Get-Item -LiteralPath $Model).FullName
 $stage = (New-Item -ItemType Directory -Path "$Destination.$([guid]::NewGuid())").FullName
 try {
-    foreach ($name in $expected.Keys) {
+    foreach ($name in $expected.PSObject.Properties.Name) {
         $file = Copy-Item -LiteralPath "$OrtDir/$name" -Destination $stage -PassThru
-        if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $expected[$name]) {
+        if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected.PSObject.Properties[$name].Value) {
             throw "Unexpected SHA-256 for $name. Extract $source"
         }
     }

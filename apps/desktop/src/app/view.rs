@@ -24,6 +24,15 @@ impl Desktop {
                     self.settings_secret.input.clone(),
                     self.settings_secret.clear,
                 );
+                #[cfg(windows)]
+                let update_status = (
+                    self.update_status.as_deref(),
+                    self.update_release
+                        .as_ref()
+                        .map(|release| release.version.as_str()),
+                );
+                #[cfg(not(windows))]
+                let update_status = (None, None);
                 let action = settings_modal::show(
                     ctx,
                     &mut self.settings_draft,
@@ -31,6 +40,7 @@ impl Desktop {
                     &mut self.settings_secret,
                     &self.settings_errors,
                     self.settings_status.as_deref(),
+                    update_status,
                 );
                 if before != self.settings_draft
                     || secret_before
@@ -66,6 +76,13 @@ impl Desktop {
                             self.settings_secret.input.clear();
                             self.settings_status = Some("保存设置后将清除已存密钥".into());
                         }
+                    }
+                    #[cfg(windows)]
+                    Some(
+                        action @ (SettingsModalAction::CheckUpdate
+                        | SettingsModalAction::InstallUpdate),
+                    ) => {
+                        self.handle_update_action(action);
                     }
                     Some(SettingsModalAction::Browse) => {
                         match tianruo_windows_platform::pick_directory(None) {
@@ -274,6 +291,8 @@ impl eframe::App for Desktop {
         self.poll_image(ctx);
         self.poll_ocr(ctx);
         self.poll_translate(ctx);
+        #[cfg(windows)]
+        self.poll_update(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

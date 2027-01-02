@@ -1,0 +1,6 @@
+TianruoOCR redistributes the PP-OCRv6 small ONNX detector and recognizer model files.
+
+The model artifacts and their upstream PaddlePaddle repository revisions are identified in manifest.toml. The model files are distributed under Apache License 2.0. They are included unmodified. See LICENSE for the license text.
+
+Upstream project: https://github.com/PaddlePaddle/PaddleOCR
+Model source repositories: https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx and https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx

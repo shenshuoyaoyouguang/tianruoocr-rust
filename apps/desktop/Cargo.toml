@@ -11,6 +11,9 @@ tianruo-paddle-ocr = { path = "../../crates/paddle-ocr" }
 tianruo-translate = { path = "../../crates/translate" }
 tianruo-windows-platform = { path = "../../crates/windows-platform" }
 roxmltree = "=0.21.3"
+ed25519-dalek = "=2.2.0"
+serde_json = "=1.0.158"
+sha2 = "=0.10.9"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 eframe = { version = "0.38.1", default-features = false, features = [
     "accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11",

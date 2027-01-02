@@ -63,7 +63,7 @@ jobs:
       - name: cargo clippy (-D warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Set ONNX Runtime 1.31 for tests
+      - name: Set locked ONNX Runtime for tests
         run: ./tools/ci/setup-onnxruntime.ps1
 
       - name: cargo test --workspace --locked (headless UI and capture tests)
@@ -74,6 +74,23 @@ jobs:
 
       - name: cargo build --release
         run: cargo build --workspace --release --locked
+
+      - name: Stage the locked ONNX Runtime beside the desktop executable
+        run: ./tools/ci/stage-onnxruntime.ps1 -Destination target/release
+
+      - name: Upload Windows build with ONNX Runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: tianruo-windows-x64-build-${{ github.sha }}
+          path: |
+            target/release/tianruo-desktop.exe
+            target/release/onnxruntime.dll
+            target/release/onnxruntime_providers_shared.dll
+            target/release/LICENSE
+            target/release/ThirdPartyNotices.txt
+            target/release/onnxruntime.json
+          if-no-files-found: error
+          retention-days: 7
 
   ocr-models:
     name: real PP-OCRv6 small models (golden fixture + benchmark)
@@ -102,7 +119,7 @@ jobs:
             "TIANRUO_OCR_FIXTURE=$env:GITHUB_WORKSPACE\apps\desktop\tests\fixtures\ocr_sample.png"
           ) | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
 
-      - name: Set ONNX Runtime 1.31 for model tests
+      - name: Set locked ONNX Runtime for model tests
         run: ./tools/ci/setup-onnxruntime.ps1
 
       - name: Desktop model tests
