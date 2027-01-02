@@ -152,6 +152,10 @@ pub struct SettingsModalMeta<'a> {
     pub status: Option<&'a str>,
     /// 脏状态取消时是否显示“放弃未保存的修改？”确认条。
     pub confirm_discard: bool,
+    /// 确认条刚出现：把焦点交给安全的“继续编辑”。
+    pub focus_keep_editing: bool,
+    /// 退出确认条且保留草稿后：把焦点交还“取消”。
+    pub focus_cancel: bool,
     /// 软件更新状态文案（仅 Windows 使用）。
     pub update_status: Option<&'a str>,
     /// 可安装的新版本号（仅 Windows 使用）。
@@ -170,6 +174,8 @@ pub fn show(
         errors,
         status,
         confirm_discard,
+        focus_keep_editing,
+        focus_cancel,
         update_status,
         update_version,
     } = meta;
@@ -512,7 +518,6 @@ pub fn show(
             // 密钥草稿也属于未保存修改；只改密钥时底栏不能仍显示“已同步”。
             let dirty = draft.dirty(saved) || !secret.input.is_empty() || secret.clear;
             footer(ui, |ui| {
-                let confirm_focus_id = ui.make_persistent_id("settings_confirm_autofocus");
                 // 桌面宽度用单行（状态 + 右对齐按钮）；紧凑窗固定为两行（状态一行、按钮一行），
                 // 每行显式固定高度，避免 with_layout 占用剩余高度把底栏撑高。
                 let single_row = !compact;
@@ -526,7 +531,9 @@ pub fn show(
                                 ui.colored_label(WARN_FG, "放弃未保存的修改？");
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| confirm_buttons(ui, &mut action, confirm_focus_id),
+                                    |ui| {
+                                        confirm_buttons(ui, &mut action, focus_keep_editing);
+                                    },
                                 );
                             },
                         );
@@ -536,19 +543,11 @@ pub fn show(
                         ui.allocate_ui_with_layout(
                             egui::vec2(ui.available_width(), BTN_LG),
                             egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| confirm_buttons(ui, &mut action, confirm_focus_id),
+                            |ui| confirm_buttons(ui, &mut action, focus_keep_editing),
                         );
                     }
                     return;
                 }
-                // 离开确认条后的第一帧把焦点交还“取消”，键盘用户不会失去位置。
-                let returned_from_confirm = ui.data_mut(|data| {
-                    let was = data
-                        .get_persisted::<bool>(confirm_focus_id)
-                        .unwrap_or(false);
-                    data.insert_persisted(confirm_focus_id, false);
-                    was
-                });
                 // 仅将有界的短反馈放到底栏，长错误不能挤走下一行按钮。
                 let (color, message) = match status {
                     Some(message) if message.starts_with("已保存") => (SUCCESS_FG, message),
@@ -568,12 +567,7 @@ pub fn show(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    normal_footer_buttons(
-                                        ui,
-                                        &mut action,
-                                        dirty,
-                                        returned_from_confirm,
-                                    );
+                                    normal_footer_buttons(ui, &mut action, dirty, focus_cancel);
                                 },
                             );
                         },
@@ -586,7 +580,7 @@ pub fn show(
                         egui::vec2(ui.available_width(), BTN_LG),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            normal_footer_buttons(ui, &mut action, dirty, returned_from_confirm);
+                            normal_footer_buttons(ui, &mut action, dirty, focus_cancel);
                         },
                     );
                 }
@@ -600,7 +594,7 @@ pub fn show(
 fn confirm_buttons(
     ui: &mut egui::Ui,
     action: &mut Option<SettingsModalAction>,
-    confirm_focus_id: egui::Id,
+    focus_keep_editing: bool,
 ) {
     if widgets::button(
         ui,
@@ -614,17 +608,9 @@ fn confirm_buttons(
     }
     let keep_editing = widgets::secondary_button(ui, "继续编辑");
     // 确认条首次出现时把焦点交给安全的“继续编辑”，避免焦点悬空或误触放弃。
-    let first_frame = ui.data_mut(|data| {
-        !data
-            .get_persisted::<bool>(confirm_focus_id)
-            .unwrap_or(false)
-    });
-    if first_frame {
+    if focus_keep_editing {
         keep_editing.request_focus();
     }
-    ui.data_mut(|data| {
-        data.insert_persisted(confirm_focus_id, true);
-    });
     if keep_editing.clicked() {
         *action = Some(SettingsModalAction::KeepEditing);
     }
@@ -635,14 +621,15 @@ fn normal_footer_buttons(
     ui: &mut egui::Ui,
     action: &mut Option<SettingsModalAction>,
     dirty: bool,
-    returned_from_confirm: bool,
+    focus_cancel: bool,
 ) {
     // 显式禁用态不叠加 disabled_alpha，保持禁用文字/边框清晰可辨。
     if widgets::primary_button_enabled(ui, "保存设置", dirty).clicked() {
         *action = Some(SettingsModalAction::Save);
     }
     let cancel = widgets::secondary_button(ui, "取消");
-    if returned_from_confirm {
+    // 退出确认条且保留草稿后把焦点交还“取消”，键盘用户不会失去位置。
+    if focus_cancel {
         cancel.request_focus();
     }
     if cancel.clicked() {

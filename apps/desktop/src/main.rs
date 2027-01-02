@@ -134,6 +134,10 @@ struct Desktop {
     settings_secret: panels::settings_modal::SecretDraft,
     /// 设置中已有未保存修改时，底栏切换为“放弃修改？”确认条。
     settings_discard_confirm: bool,
+    /// 确认条首次出现时把焦点交给“继续编辑”（单帧信号）。
+    settings_confirm_focus: bool,
+    /// 退出确认条且未丢弃草稿后，把焦点交还“取消”（单帧信号）。
+    settings_refocus_cancel: bool,
     /// 从设置进入旧版导入时，关闭导入后返回设置并保留草稿；独立导入仍直接回主界面。
     import_returns_to_settings: bool,
     translate_test: Option<Receiver<String>>,
@@ -229,6 +233,8 @@ impl Default for Desktop {
             translate_alert_body: None,
             settings_secret: panels::settings_modal::SecretDraft::default(),
             settings_discard_confirm: false,
+            settings_confirm_focus: false,
+            settings_refocus_cancel: false,
             import_returns_to_settings: false,
             translate_test: None,
             #[cfg(windows)]

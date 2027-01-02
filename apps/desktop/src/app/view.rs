@@ -37,6 +37,8 @@ impl Desktop {
                     errors: &self.settings_errors,
                     status: self.settings_status.as_deref(),
                     confirm_discard: self.settings_discard_confirm,
+                    focus_keep_editing: self.settings_confirm_focus,
+                    focus_cancel: self.settings_refocus_cancel,
                     update_status,
                     update_version,
                 };
@@ -47,6 +49,9 @@ impl Desktop {
                     &mut self.settings_secret,
                     meta,
                 );
+                // 两个焦点信号都只对刚渲染的这一帧有效；离开确认条后不会残留到下次打开。
+                self.settings_confirm_focus = false;
+                self.settings_refocus_cancel = false;
                 if before != self.settings_draft
                     || secret_before
                         != (
@@ -56,6 +61,7 @@ impl Desktop {
                 {
                     self.settings_status = None;
                     self.settings_errors.clear();
+                    // 继续编辑会收起确认条，但不应把焦点从正在编辑的控件抢到“取消”。
                     self.settings_discard_confirm = false;
                 }
                 match action {
@@ -63,14 +69,17 @@ impl Desktop {
                         if self.settings_discard_confirm {
                             // Esc/取消在确认条上表示“继续编辑”，不会误丢弃草稿。
                             self.settings_discard_confirm = false;
+                            self.settings_refocus_cancel = true;
                         } else if self.settings_dirty() {
                             self.settings_discard_confirm = true;
+                            self.settings_confirm_focus = true;
                         } else {
                             self.close_layer();
                         }
                     }
                     Some(SettingsModalAction::KeepEditing) => {
                         self.settings_discard_confirm = false;
+                        self.settings_refocus_cancel = true;
                     }
                     Some(SettingsModalAction::DiscardChanges) => {
                         self.settings_discard_confirm = false;

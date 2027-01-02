@@ -308,6 +308,8 @@ impl Desktop {
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
         self.settings_discard_confirm = false;
+        self.settings_confirm_focus = false;
+        self.settings_refocus_cancel = false;
         self.import_returns_to_settings = false;
         // 只清掉上次「测试翻译」留下的状态，保留启动时的设置回退警告。
         if self
@@ -335,6 +337,8 @@ impl Desktop {
         self.settings_draft = self.settings.clone();
         self.settings_errors.clear();
         self.settings_discard_confirm = false;
+        self.settings_confirm_focus = false;
+        self.settings_refocus_cancel = false;
         self.import_returns_to_settings = false;
         self.layer.open(state::Layer::Import);
     }
@@ -342,6 +346,8 @@ impl Desktop {
     pub(crate) fn open_import_from_settings(&mut self) {
         self.show_history = false;
         self.settings_discard_confirm = false;
+        self.settings_confirm_focus = false;
+        self.settings_refocus_cancel = false;
         self.import_returns_to_settings = true;
         self.layer.open(state::Layer::Import);
     }
@@ -360,6 +366,8 @@ impl Desktop {
         self.settings_secret.input.clear();
         self.settings_secret.clear = false;
         self.settings_discard_confirm = false;
+        self.settings_confirm_focus = false;
+        self.settings_refocus_cancel = false;
         self.import_returns_to_settings = false;
         // 关闭导入直接返回主界面，不恢复已丢弃的设置草稿。
         self.layer.close();
@@ -400,6 +408,8 @@ impl Desktop {
                 self.translate_worker = None;
                 self.trim_history();
                 self.settings_discard_confirm = false;
+                self.settings_confirm_focus = false;
+                self.settings_refocus_cancel = false;
                 // 只有模型档位、模型目录与线程数需要重启；其余设置保存后立即生效。
                 self.settings_status = Some(if restart_required {
                     "已保存，重启后生效".into()

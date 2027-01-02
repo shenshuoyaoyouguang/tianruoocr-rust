@@ -113,10 +113,8 @@ fn route(
 
 #[cfg(windows)]
 mod native {
-    use super::{
-        Action, Shortcut, hotkey_setting, icon_bytes, icon_size, menu_model, route,
-        should_hide_on_close,
-    };
+    use super::should_hide_on_close;
+    use super::{Action, Shortcut, hotkey_setting, icon_bytes, icon_size, menu_model, route};
     use crate::{Desktop, capture::Capture};
     use eframe::egui::{self, ViewportCommand};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -246,6 +244,11 @@ mod native {
             self.exiting = true;
         }
 
+        /// 当前关闭请求是否应按“隐藏到托盘”处理；供轮询与单测共用同一判定。
+        pub(crate) fn close_is_hide(&self, close_requested: bool) -> bool {
+            should_hide_on_close(self.tray.is_some(), self.exiting, close_requested)
+        }
+
         #[cfg(test)]
         pub fn is_exiting(&self) -> bool {
             self.exiting
@@ -317,11 +320,7 @@ mod native {
                 }
             }
             let menu = MenuEvent::receiver().try_iter().map(|event| event.id.0);
-            let close = should_hide_on_close(
-                shell.tray.is_some(),
-                shell.exiting,
-                ctx.input(|i| i.viewport().close_requested()),
-            );
+            let close = shell.close_is_hide(ctx.input(|i| i.viewport().close_requested()));
             match route(menu, close, capture) {
                 Some(Action::Exit) => {
                     shell.exiting = true;
@@ -357,6 +356,7 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::shell::should_hide_on_close;
 
         #[test]
         fn begin_exit_prevents_tray_from_treating_close_as_hide() {
@@ -367,9 +367,12 @@ mod native {
                 route(std::iter::empty::<&str>(), true, false),
                 Some(Action::Hide)
             );
+            // 轮询实际使用的入口：默认无托盘时不拦截关闭，也不会隐藏。
+            assert!(!shell.close_is_hide(true));
             // 更新安装交接：置位退出后，同一关闭请求不再被拦截，route 也不会得到 Hide。
             shell.begin_exit();
             assert!(!should_hide_on_close(true, shell.exiting, true));
+            assert!(!shell.close_is_hide(true));
             assert_eq!(route(std::iter::empty::<&str>(), false, false), None);
             // 没有托盘时不拦截；截图快捷键事件不受影响。
             assert!(!should_hide_on_close(false, false, true));

@@ -181,20 +181,9 @@ impl Desktop {
                     ui.spacing_mut().interact_size.y = theme::BTN_SM;
                     ui.horizontal_wrapped(|ui| {
                         let query_id = ui.make_persistent_id("search_query_input");
-                        // 在输入框消费按键前处理 Enter，焦点留在查找框内，便于连续按 Enter 跳转。
-                        if accepts_keys && ui.memory(|memory| memory.has_focus(query_id)) {
-                            if ui.input_mut(|input| {
-                                input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
-                            }) {
-                                selection = self.search.previous(&self.text);
-                                keep_query_focus = true;
-                            } else if ui.input_mut(|input| {
-                                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                            }) {
-                                selection = self.search.next_after_match(&self.text);
-                                keep_query_focus = true;
-                            }
-                        }
+                        // 在输入框绘制前记录焦点状态；Enter 需要等本帧文本事件应用到 query 之后再处理。
+                        let query_focused =
+                            accepts_keys && ui.memory(|memory| memory.has_focus(query_id));
                         let not_found =
                             !self.search.query.is_empty() && self.search.count(&self.text).1 == 0;
                         let field_width = ((ui.available_width() - theme::SPACE_8) / 2.0)
@@ -222,6 +211,24 @@ impl Desktop {
                         });
                         if query.changed() {
                             self.search.reset();
+                        }
+                        // 输入框已应用本帧文本/粘贴事件后再处理 Enter，避免同帧“输入 + Enter”
+                        // 用旧查询词跳转或留下旧词选区；单行框遇 Enter 会主动失焦，这里交还焦点。
+                        if query_focused {
+                            if ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter)
+                            }) {
+                                selection = self.search.previous(&self.text);
+                                keep_query_focus = true;
+                            } else if ui.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                            }) {
+                                selection = self.search.next_after_match(&self.text);
+                                keep_query_focus = true;
+                            }
+                            if keep_query_focus {
+                                query.request_focus();
+                            }
                         }
                         let replacement = ui.add(
                             egui::TextEdit::singleline(&mut self.search.replacement)

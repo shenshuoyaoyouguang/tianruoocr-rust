@@ -276,6 +276,31 @@ fn search_enter_shift_enter_and_escape_work_from_query_field() {
 }
 
 #[test]
+fn search_enter_applies_same_frame_text_before_jumping() {
+    let mut app = Desktop {
+        text: "甲 乙 甲 丙 甲".into(),
+        ..Default::default()
+    };
+    app.search.open = true;
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.get_by_label("查找").click();
+    harness.run();
+    // 同一帧到达“输入文字 + Enter”：先应用文字再查找，不能沿用空/旧查询词。
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("甲".into()));
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    harness.get_by_label("1 / 3");
+    assert!(
+        harness.get_by_label("查找").is_focused(),
+        "Enter 查找后焦点应留在查找框"
+    );
+}
+
+#[test]
 fn escape_goes_to_settings_modal_before_underlying_search_bar() {
     let mut app = Desktop {
         text: "查找目标".into(),
@@ -1280,6 +1305,10 @@ fn settings_cancel_discards_draft_and_save_persists() {
     harness.state_mut().open_settings();
     harness.run();
     assert_eq!(harness.state().settings_draft, harness.state().settings);
+    assert!(
+        !harness.get_by_label("取消").is_focused(),
+        "放弃后重新打开设置不得残留确认条焦点"
+    );
     harness.get_by_label("模型档位 轻量 tiny").click();
     harness.run();
     harness.state_mut().settings_draft.history_limit = 2;
@@ -1385,13 +1414,19 @@ fn settings_discard_confirmation_fits_minimum_window() {
         !harness.state().settings.auto_copy
     );
     harness.get_by_label("有未保存的修改");
-    // 确认条显示期间继续编辑任意字段，确认条应收起并回到未保存状态。
+    // 确认条显示期间继续编辑任意字段，确认条应收起并回到未保存状态；
+    // 草稿保留，且焦点留在刚编辑的控件上，不能被“取消”抢走。
     harness.get_by_label("取消").click();
     harness.run();
     harness.get_by_label("放弃未保存的修改？");
     harness.get_by_label("模型档位 轻量 tiny").click();
     harness.run();
     assert!(harness.query_by_label("放弃未保存的修改？").is_none());
+    assert_eq!(harness.state().settings_draft.model, ModelSize::Tiny);
+    assert!(
+        !harness.get_by_label("取消").is_focused(),
+        "继续编辑收起确认条后不得把焦点抢到“取消”"
+    );
     harness.get_by_label("有未保存的修改");
 }
 
@@ -1419,6 +1454,25 @@ fn cpu_thread_change_uses_restart_save_message() {
             .accesskit_node()
             .is_disabled()
     );
+}
+
+#[test]
+fn directory_change_uses_restart_save_message() {
+    let file = ModalFile::new("directory-save");
+    let mut app = Desktop {
+        settings_save_path: Some(file.0.clone()),
+        ..Default::default()
+    };
+    app.open_settings();
+    let mut harness = harness_for(app);
+    harness.run();
+    harness.state_mut().settings_draft.directory = "C:\\models".into();
+    harness.run();
+    harness.get_by_label("保存设置").click();
+    harness.run();
+    harness.get_by_label("已保存，重启后生效");
+    assert_eq!(harness.state().settings.directory, "C:\\models");
+    assert_eq!(harness.state().layer, state::Layer::Settings);
 }
 
 #[test]
@@ -1476,13 +1530,10 @@ fn import_from_settings_applies_and_returns_to_settings_with_draft() {
     harness.state_mut().legacy_path = xml.0.to_string_lossy().into_owned();
     harness.run();
     harness.get_by_label("读取并预览").click();
-    for _ in 0..200 {
-        harness.run();
-        if harness.state().legacy_preview.config.is_some() {
-            break;
-        }
-        thread::yield_now();
-    }
+    pump_until(&mut harness, Duration::from_secs(5), |app| {
+        app.legacy_preview.config.is_some()
+    });
+    harness.run();
     harness.get_by_label("已解析 1 项检测参数");
     harness.get_by_label("应用到当前会话").click();
     harness.run();
