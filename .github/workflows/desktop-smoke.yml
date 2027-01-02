@@ -118,11 +118,25 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\smoke\selection-smoke.ps1" -Probe "target\release\examples\selection_probe.exe" -OutDir $out
           $code = $LASTEXITCODE
-          $summary = Join-Path $out "summary.json"
-          if (Test-Path -LiteralPath $summary) {
-            $report = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
-            $report | Select-Object utc, passed, checks, failed, baseline | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out "ci-summary.json") -Encoding UTF8
+          $checksFile = Join-Path $out "suite.json"
+          $checks = @()
+          if (Test-Path -LiteralPath $checksFile) {
+            $checks = @(Get-Content -LiteralPath $checksFile -Raw | ConvertFrom-Json)
           }
+          $failedChecks = @($checks | Where-Object { -not $_.passed } | ForEach-Object {
+            [ordered]@{ name = $_.name; expected = $_.expected; actual = $_.actual }
+          })
+          if ($code -ne 0 -and $failedChecks.Count -eq 0) {
+            $failedChecks = @([ordered]@{ name = "smoke"; expected = "checks completed"; actual = "failed before checks were recorded" })
+          }
+          $ciReport = [ordered]@{
+            utc = [DateTime]::UtcNow.ToString('O')
+            passed = ($code -eq 0 -and $failedChecks.Count -eq 0)
+            checks = $checks.Count
+            failed = $failedChecks.Count
+            failed_checks = $failedChecks
+          }
+          $ciReport | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $out "ci-summary.json") -Encoding UTF8
           exit $code
 
       - name: Desktop smoke (real window, drag-drop, hotkey, tray, clipboard, selection)

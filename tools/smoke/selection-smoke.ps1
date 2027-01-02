@@ -154,6 +154,14 @@ foreach($scenario in $scenarios) {
             Move-Pointer $a[0] $a[1]; Start-Sleep -Milliseconds 60; Mouse left; Start-Sleep -Milliseconds 80
             for($step=1;$step -le 8;$step++){ Move-Pointer ([int]($a[0]+($b[0]-$a[0])*$step/8)) ([int]($a[1]+($b[1]-$a[1])*$step/8)); Start-Sleep -Milliseconds 15 }
             if($scenario -in @('forward','reverse')) {
+                $outlineVisible=Wait-Until {
+                    $script:OutlineCount=@([SelectionNative]::Windows() | Where-Object {$_.Pid -eq $process.Id -and $_.Class -eq 'TianruoSelectionOutline' -and $_.Visible}).Count
+                    $outlineFrame=Screenshot 'outline-check.bmp'
+                    $script:OutlineRgb=Rgb $outlineFrame[3]
+                    $script:OutlineCount -eq 4 -and $script:OutlineRgb -eq '37,99,235'
+                }
+                Check "$scenario/visible-outline-windows" 4 $script:OutlineCount ($outlineVisible -and $script:OutlineCount -eq 4)
+                Check "$scenario/outline-rgb" '37,99,235' $script:OutlineRgb ($outlineVisible -and $script:OutlineRgb -eq '37,99,235')
                 $samples=@(); $staticOk=$true
                 for($index=0;$index -lt 8;$index++) {
                     Start-Sleep -Milliseconds 100

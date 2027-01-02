@@ -323,7 +323,7 @@
 | `SearchBar` | 单行（≥720）/ 两行（<720） | 有匹配 / 无匹配 / 空查询（按钮禁用） | 计数 `2 / 3`；无匹配时输入框 warning 描边 + 「未找到」；Esc 关闭并还原焦点到编辑区 |
 | `HistoryDrawer` | 列表 / 空 / 清空确认 | 条目：默认 / hover / active（当前） | 条目高约 54–66；操作按钮仅 hover/active 显示；确认条替代头部 3 秒 |
 | `Toast` | info / success | 显示 / 隐藏 | 底部居中；最多 1 条，新提示替换旧提示并重置计时 |
-| `SelectionOverlay` | idle / dragging / releasing | — | 见 §2.4.4；`< 4×4 px` 视为取消 |
+| `SelectionState` | Arming / Ready / Dragging / Draining / Finished | `SelectionOutline` 绘制边框 | 见 §2.4.4；`< 4×4 px` 视为取消 |
 
 **Toast 触发点清单**
 
