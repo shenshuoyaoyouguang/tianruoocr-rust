@@ -109,6 +109,22 @@ jobs:
             throw "benchmark output does not match the fixture: $out"
           }
 
+      - name: 框选原生检查（最终画面、边框排除、输入处理）
+        shell: powershell
+        run: |
+          cargo build -p tianruo-windows-platform --example selection_probe --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:RUNNER_TEMP "tianruo-selection-smoke-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\smoke\selection-smoke.ps1" -Probe "target\release\examples\selection_probe.exe" -OutDir $out
+          $code = $LASTEXITCODE
+          $summary = Join-Path $out "summary.json"
+          if (Test-Path -LiteralPath $summary) {
+            $report = Get-Content -LiteralPath $summary -Raw | ConvertFrom-Json
+            $report | Select-Object utc, passed, checks, failed, baseline | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out "ci-summary.json") -Encoding UTF8
+          }
+          exit $code
+
       - name: Desktop smoke (real window, drag-drop, hotkey, tray, clipboard, selection)
         shell: powershell
         run: |
@@ -116,6 +132,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\smoke\desktop-smoke.ps1" -Exe "target\release\tianruo-desktop.exe" -ModelsDir $env:TIANRUO_PADDLE_MODELS -Fixture $env:TIANRUO_OCR_FIXTURE -OutDir $out
           exit $LASTEXITCODE
+
+      - name: 上传框选检查摘要
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selection-smoke-summary
+          path: ${{ runner.temp }}/tianruo-selection-smoke-${{ github.run_id }}-${{ github.run_attempt }}/ci-summary.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload desktop smoke summary
         if: always()
