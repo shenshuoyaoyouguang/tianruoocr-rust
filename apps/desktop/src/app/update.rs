@@ -83,6 +83,9 @@ impl Desktop {
                     self.update_download = None;
                     match launch_installer_handoff(&installer) {
                         Ok(()) => {
+                            // 安装脚本会等待桌面进程退出；必须先关闭托盘的“关闭即隐藏”拦截，
+                            // 否则 Close 请求会被 CancelClose 截下，更新安装永远等不到进程结束。
+                            self.shell.begin_exit();
                             self.update_status = Some("更新安装程序已启动，应用即将关闭".into());
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }

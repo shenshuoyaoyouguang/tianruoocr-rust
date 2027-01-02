@@ -231,6 +231,11 @@ mod native {
             }
         }
 
+        /// 更新安装等流程必须真正退出进程；提前置位，避免随后的关闭请求被托盘当作“隐藏到托盘”。
+        pub fn begin_exit(&mut self) {
+            self.exiting = true;
+        }
+
         pub fn capture_label(&self) -> String {
             match &self.hotkey {
                 Some(hotkey) => format!("截图识别 ({})", hotkey.name),
@@ -335,6 +340,15 @@ mod native {
         use super::*;
 
         #[test]
+        fn begin_exit_prevents_tray_from_treating_close_as_hide() {
+            let mut shell = Shell::default();
+            assert!(!shell.exiting);
+            shell.begin_exit();
+            assert!(shell.exiting);
+            // poll_shell 在 exiting 为 true 时直接返回，不再进入 close -> Hide + CancelClose 分支。
+        }
+
+        #[test]
         fn status_updates_reach_the_menu_model_without_a_tray() {
             let mut shell = Shell::default();
             shell.set_status("识别中…");
@@ -366,6 +380,8 @@ pub struct Shell;
 impl Shell {
     /// 非 Windows 没有托盘，保留相同的状态更新入口。
     pub fn set_status(&mut self, _status: &str) {}
+    /// 与 Windows 壳层保持相同 API；非 Windows 无需拦截关闭请求。
+    pub fn begin_exit(&mut self) {}
 }
 
 #[cfg(test)]
