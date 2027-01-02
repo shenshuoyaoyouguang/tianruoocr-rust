@@ -55,7 +55,7 @@ try {
         $desktopProcess.WaitForExit()
     }
 
-    $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$($installRoot.TrimEnd('\'))`"") -Wait -PassThru
+    $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$($installRoot.TrimEnd('\'))") -Wait -PassThru
     $installSucceeded = ($process.ExitCode -eq 0)
 }
 finally {

@@ -112,14 +112,14 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $version = $tag.Substring(1)
           Copy-Item -LiteralPath tools/ci/apply-update.ps1 -Destination target/windows-release/apply-update.ps1
-          choco install innosetup --yes --no-progress
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
-          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          $compiler = (Get-Command makensis.exe -ErrorAction Stop).Source
           $installerDir = Join-Path $env:GITHUB_WORKSPACE 'target/installer'
           New-Item -ItemType Directory -Force -Path $installerDir | Out-Null
           $installerName = "TianruoOCR-v$version-win-x64-setup.exe"
-          & $compiler "/DAppVersion=$version" "/DStageDir=$env:GITHUB_WORKSPACE\target\windows-release" "/O$installerDir" "/F$installerName" installer/TianruoOCR.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed with exit code $LASTEXITCODE" }
+          & $compiler "/DAppVersion=$version" "/DStageDir=$env:GITHUB_WORKSPACE\target\windows-release" "/DOutputExe=$installerDir\$installerName" installer/TianruoOCR.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS compile failed with exit code $LASTEXITCODE" }
           $installer = Join-Path $installerDir $installerName
           if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Installer was not created' }
 
