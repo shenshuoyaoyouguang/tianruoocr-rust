@@ -201,6 +201,8 @@ impl Desktop {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.search.query)
                                         .id(query_id)
+                                        // Enter 由下方统一处理；避免单行框先失焦再还焦造成焦点环闪动和 IME 重置。
+                                        .return_key(None)
                                         .hint_text("查找")
                                         .desired_width(field_width),
                                 )
@@ -226,7 +228,7 @@ impl Desktop {
                                 selection = self.search.next_after_match(&self.text);
                                 keep_query_focus = true;
                             }
-                            if keep_query_focus {
+                            if keep_query_focus && !query.has_focus() {
                                 query.request_focus();
                             }
                         }
