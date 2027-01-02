@@ -12,6 +12,18 @@ use std::{
     time::Duration,
 };
 
+fn window_icon() -> Option<egui::IconData> {
+    let image = image::load_from_memory(include_bytes!("../../assets/icon/tianruo-ocr-256.png"))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Some(egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
+
 pub(crate) fn run() -> eframe::Result {
     let capture_available = if cfg!(windows) {
         match tianruo_windows_platform::set_per_monitor_v2_dpi_awareness() {
@@ -21,11 +33,15 @@ pub(crate) fn run() -> eframe::Result {
     } else {
         false
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_drag_and_drop(true)
+        .with_inner_size(crate::theme::WINDOW_DEFAULT)
+        .with_min_inner_size(crate::theme::WINDOW_MIN);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_drag_and_drop(true)
-            .with_inner_size(crate::theme::WINDOW_DEFAULT)
-            .with_min_inner_size(crate::theme::WINDOW_MIN),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
