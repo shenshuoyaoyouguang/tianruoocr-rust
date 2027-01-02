@@ -14,7 +14,10 @@ pub const TRANSLATE_SUPPORTED: bool = cfg!(windows);
 #[cfg(any(windows, test))]
 mod dialog;
 #[cfg(windows)]
-pub use dialog::{pick_directory, pick_image_file, pick_legacy_config_file, reveal_in_explorer};
+pub use dialog::{
+    pick_directory, pick_image_file, pick_legacy_config_file, pick_xlsx_save_file,
+    replace_file_atomically, reveal_in_explorer,
+};
 
 /// 当前平台是否支持原生文件、目录选择和资源管理器定位。
 pub const FILE_DIALOG_SUPPORTED: bool = cfg!(windows);
@@ -43,6 +46,24 @@ pub fn pick_directory(_owner: Option<isize>) -> Result<Option<std::path::PathBuf
 #[cfg(not(windows))]
 pub fn reveal_in_explorer(_path: &std::path::Path) -> Result<(), OcrError> {
     Err(OcrError::Backend("仅 Windows 支持资源管理器定位".into()))
+}
+
+/// 选择 .xlsx 保存路径；非 Windows 平台返回明确的不支持错误。
+#[cfg(not(windows))]
+pub fn pick_xlsx_save_file(_owner: Option<isize>) -> Result<Option<std::path::PathBuf>, OcrError> {
+    Err(OcrError::Backend(
+        "仅 Windows 支持选择 Excel 保存路径".into(),
+    ))
+}
+
+/// 原子替换目标文件；非 Windows 平台使用标准库重命名语义。
+#[cfg(not(windows))]
+pub fn replace_file_atomically(
+    temp: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<(), OcrError> {
+    std::fs::rename(temp, destination)
+        .map_err(|error| OcrError::Backend(format!("替换文件失败：{error}")))
 }
 
 #[cfg(windows)]

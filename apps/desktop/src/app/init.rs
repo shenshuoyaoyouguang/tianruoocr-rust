@@ -194,6 +194,10 @@ impl Desktop {
         self.progress_percent = None;
         self.retry_image = None;
         self.retry_path = None;
+        if self.table_request.take().is_some() {
+            self.table_pending_path = None;
+            self.table_error = Some("OCR 引擎加载失败，无法识别表格".into());
+        }
     }
     pub(crate) fn worker_stopped(&mut self, detail: &str) {
         if !self.phase.worker_stopped(detail) {
@@ -207,5 +211,9 @@ impl Desktop {
         self.progress_percent = None;
         self.retry_image = None;
         self.retry_path = None;
+        if self.table_request.take().is_some() {
+            self.table_pending_path = None;
+            self.table_error = Some(format!("表格识别线程已停止：{detail}"));
+        }
     }
 }

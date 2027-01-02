@@ -37,6 +37,12 @@ pub enum Action {
     CopyTranslation,
     /// 从对照视图返回原文编辑。
     EditOriginal,
+    /// 从文件选择器启动表格识别。
+    RecognizeTable,
+    /// 切换拖入图片时使用的识别模式。
+    ToggleTableMode,
+    /// 导出最近一次成功的表格结果。
+    ExportTable,
 }
 
 /// 操作栏翻译按钮的文案、可用性与悬停说明，由 Desktop 按译文状态计算后传入。
@@ -50,6 +56,12 @@ pub struct TranslateControl<'a> {
     pub busy: bool,
     /// 悬停说明；禁用时作为不可用原因显示。
     pub tooltip: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TableControls {
+    pub mode: bool,
+    pub has_result: bool,
 }
 
 /// 截图按钮保持固定名称，快捷键只在悬停说明中展示。
@@ -90,6 +102,30 @@ fn text_tools(ui: &mut Ui, has_text: bool, action: &mut Option<Action>) {
     });
 }
 
+fn table_tools(ui: &mut Ui, table_mode: bool, action: &mut Option<Action>) {
+    let tools = ghost_button(ui, "表格工具");
+    egui::Popup::menu(&tools).show(|ui| {
+        if ghost_button(ui, "选择图片识别表格…").clicked() {
+            *action = Some(Action::RecognizeTable);
+        }
+        if ghost_button(
+            ui,
+            if table_mode {
+                "关闭表格拖入模式"
+            } else {
+                "开启表格拖入模式"
+            },
+        )
+        .clicked()
+        {
+            *action = Some(Action::ToggleTableMode);
+        }
+        if action.is_some() {
+            ui.close();
+        }
+    });
+}
+
 /// 翻译入口：次要按钮样式与原「选择图片…」一致，固定排在截图识别之后。
 /// 翻译中始终可点并返回取消动作；禁用时只通过悬停说明原因。
 fn translate_button(ui: &mut Ui, translate: TranslateControl<'_>, action: &mut Option<Action>) {
@@ -118,6 +154,7 @@ pub fn action_bar(
     breakpoint: Breakpoint,
     can_capture: bool,
     has_text: bool,
+    table: TableControls,
     capture_tooltip: &str,
     translate: TranslateControl<'_>,
 ) -> Option<Action> {
@@ -145,6 +182,10 @@ pub fn action_bar(
                     action = Some(Action::Capture);
                 }
                 translate_button(ui, translate, &mut action);
+                if breakpoint != Breakpoint::Narrow {
+                    table_tools(ui, table.mode, &mut action);
+                    export_table_button(ui, table.has_result, &mut action);
+                }
                 if ui
                     .add_enabled_ui(has_text, |ui| ghost_button(ui, "复制全部"))
                     .inner
@@ -159,12 +200,24 @@ pub fn action_bar(
             });
             if breakpoint == Breakpoint::Narrow {
                 ui.horizontal(|ui| {
+                    table_tools(ui, table.mode, &mut action);
+                    export_table_button(ui, table.has_result, &mut action);
                     text_tools(ui, has_text, &mut action);
                     right_panel_actions(ui, &mut action);
                 });
             }
         });
     action
+}
+
+fn export_table_button(ui: &mut Ui, has_table: bool, action: &mut Option<Action>) {
+    if ui
+        .add_enabled_ui(has_table, |ui| ghost_button(ui, "导出 Excel…"))
+        .inner
+        .clicked()
+    {
+        *action = Some(Action::ExportTable);
+    }
 }
 
 fn right_panel_actions(ui: &mut Ui, action: &mut Option<Action>) {
@@ -216,6 +269,7 @@ mod tests {
                                 Breakpoint::Wide,
                                 true,
                                 true,
+                                TableControls::default(),
                                 "截图识别 (Ctrl+Shift+F4)",
                                 TranslateControl {
                                     label: "翻译",
@@ -245,6 +299,7 @@ mod tests {
             "翻译",
             "复制全部",
             "文字工具",
+            "表格工具",
             "历史",
             "设置",
         ] {
@@ -261,6 +316,8 @@ mod tests {
 
     struct ActionState {
         has_text: bool,
+        table_mode: bool,
+        has_table: bool,
         label: &'static str,
         enabled: bool,
         busy: bool,
@@ -271,6 +328,8 @@ mod tests {
     fn idle_state(has_text: bool) -> ActionState {
         ActionState {
             has_text,
+            table_mode: false,
+            has_table: false,
             label: "翻译",
             enabled: true,
             busy: false,
@@ -299,6 +358,10 @@ mod tests {
                         breakpoint_for_width(width),
                         true,
                         state.has_text,
+                        TableControls {
+                            mode: state.table_mode,
+                            has_result: state.has_table,
+                        },
                         "截图快捷键：Ctrl+Shift+F4",
                         translate,
                     ) {
@@ -339,6 +402,32 @@ mod tests {
                 assert!(h.query_by_label("合并复制").is_none());
             }
         }
+    }
+
+    #[test]
+    fn table_menu_routes_import_mode_and_export_actions() {
+        let mut h = action_harness(720.0, idle_state(false));
+        h.run();
+        h.get_by_label("表格工具").click();
+        h.run();
+        h.get_by_label("选择图片识别表格…").click();
+        h.run();
+        assert_eq!(h.state().actions.last(), Some(&Action::RecognizeTable));
+
+        h.get_by_label("表格工具").click();
+        h.run();
+        h.get_by_label("开启表格拖入模式").click();
+        h.run();
+        assert_eq!(h.state().actions.last(), Some(&Action::ToggleTableMode));
+
+        h.state_mut().table_mode = true;
+        h.state_mut().has_table = true;
+        h.get_by_label("表格工具").click();
+        h.run();
+        h.get_by_label("关闭表格拖入模式");
+        h.get_by_label("导出 Excel…").click();
+        h.run();
+        assert_eq!(h.state().actions.last(), Some(&Action::ExportTable));
     }
 
     #[test]

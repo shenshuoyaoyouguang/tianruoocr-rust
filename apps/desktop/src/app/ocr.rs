@@ -50,6 +50,9 @@ impl Desktop {
 
     /// 取消只清当前请求，已有文本与历史保持原样。
     pub(crate) fn cancel_ocr(&mut self) {
+        if let Some(cancel) = &self.table_worker_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
         if let (Some(engine), Some(generation)) = (&self.engine, self.pending) {
             engine.worker.cancel(generation);
         }
@@ -60,6 +63,11 @@ impl Desktop {
         self.recognizing = false;
         self.retry_image = None;
         self.retry_path = None;
+        self.table_request = None;
+        self.table_pending_path = None;
+        self.table_worker = None;
+        self.table_worker_generation = None;
+        self.table_worker_cancel = None;
         self.last_completion = Some(CompletionView::from_completion(Err(
             &tianruo_core::OcrError::Cancelled,
         )));
@@ -110,6 +118,11 @@ impl Desktop {
                 Ok(loader) => self.loader = Some(loader),
                 Err(error) => {
                     self.pending = None;
+                    if self.table_request.take().is_some() {
+                        self.table_pending_path = None;
+                        self.table_error = Some(format!("无法启动图片线程：{error}"));
+                        return;
+                    }
                     self.last_completion = Some(CompletionView::from_read_error(format!(
                         "无法启动图片线程：{error}"
                     )));
@@ -144,6 +157,13 @@ impl Desktop {
         match result {
             Ok(image) => self.submit_image(image),
             Err(error) => {
+                if self.table_request.is_some() {
+                    self.pending = None;
+                    self.table_request = None;
+                    self.table_pending_path = None;
+                    self.table_error = Some(format!("无法读取表格图片：{error}"));
+                    return;
+                }
                 self.pending = None;
                 self.last_completion = Some(CompletionView::from_read_error(error));
             }
@@ -177,6 +197,10 @@ impl Desktop {
     }
     pub(crate) fn receive(&mut self, completion: OcrCompletion) -> Option<String> {
         if self.pending? != completion.generation {
+            return None;
+        }
+        if self.table_request == Some(completion.generation) {
+            self.receive_table(completion);
             return None;
         }
         self.pending = None;

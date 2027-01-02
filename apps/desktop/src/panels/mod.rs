@@ -6,4 +6,5 @@ pub mod header;
 pub mod history_drawer;
 pub mod legacy_modal;
 pub mod settings_modal;
+pub mod table_preview;
 pub mod translate;
