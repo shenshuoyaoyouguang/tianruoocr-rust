@@ -1,0 +1,1014 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>天若 OCR · UI 改版方案 v2.0 可视预览</title>
+<style>
+  :root{
+    --primary-50:#EFF6FF; --primary-100:#DBEAFE; --primary-200:#BFDBFE; --primary-300:#93C5FD;
+    --primary-500:#3B82F6; --primary-600:#2563EB; --primary-700:#1D4ED8; --primary-800:#1E40AF;
+    --surface:#FFFFFF; --n25:#F8FAFC; --canvas:#F5F7FA; --n100:#F1F5F9;
+    --border:#E2E8F0; --border-strong:#CBD5E1; --border-control:#7C8BA1; --divider:#EEF2F7;
+    --text:#0F172A; --text-2:#475569; --text-3:#5F6F85; --text-disabled:#7C8BA1;
+    --success:#15803D; --success-bg:#F0FDF4; --success-bd:#BBF7D0;
+    --warning:#B45309; --warning-bg:#FFFBEB; --warning-bd:#FDE68A;
+    --danger:#B91B1C; --danger-bg:#FEF2F2; --danger-bd:#FECACA;
+    --info:#1E40AF; --info-bg:#EFF6FF; --info-bd:#BFDBFE;
+    --font-ui:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+    --font-mono:"Cascadia Mono",Consolas,"Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#e9eef5;color:var(--text);font-family:var(--font-ui);-webkit-font-smoothing:antialiased;line-height:1.5}
+  .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+  .page{max-width:1180px;margin:0 auto;padding:32px 24px 72px}
+
+  /* Hero */
+  .hero{position:relative;overflow:hidden;border-radius:20px;background:radial-gradient(900px 380px at 88% -10%,rgba(59,130,246,.55),transparent 60%),linear-gradient(145deg,#0f172a 0%,#101d3d 55%,#172554 100%);color:#fff;padding:44px 48px 40px;box-shadow:0 28px 60px rgba(15,23,42,.22)}
+  .hero::after{content:"";position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.12) 1px,transparent 1px);background-size:22px 22px;mask-image:linear-gradient(to left,rgba(0,0,0,.55),transparent 62%);pointer-events:none}
+  .hero-kicker{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 12px 0 8px;border:1px solid rgba(255,255,255,.2);border-radius:999px;background:rgba(255,255,255,.07);font-size:12px;font-weight:700;letter-spacing:.03em;color:#dbeafe}
+  .hero h1{font-size:38px;line-height:1.24;margin:20px 0 12px;letter-spacing:.01em;font-weight:700;max-width:760px}
+  .hero p{max-width:760px;margin:0;color:#c7d2e4;font-size:14px;line-height:1.85}
+  .hero-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px;position:relative;z-index:1}
+  .chip{height:28px;display:inline-flex;align-items:center;padding:0 11px;border-radius:999px;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);color:#e2e8f0;font-size:12px;white-space:nowrap}
+  .chip b{color:#fff;font-weight:700}
+  .hero-meta{display:flex;gap:26px;flex-wrap:wrap;margin-top:26px;padding-top:20px;border-top:1px solid rgba(255,255,255,.12);font-size:12px;color:#94a3b8;position:relative;z-index:1}
+  .hero-meta strong{display:block;color:#fff;font-size:14px;font-weight:700;margin-bottom:2px}
+
+  .section{background:#fff;border:1px solid #dfe7f0;border-radius:18px;padding:30px 32px 32px;margin-top:24px;box-shadow:0 8px 26px rgba(15,23,42,.045)}
+  .section-head{display:flex;gap:14px;align-items:flex-start;margin-bottom:22px}
+  .sec-index{font-family:var(--font-mono);font-size:12px;color:var(--primary-600);background:var(--primary-50);border:1px solid var(--primary-200);border-radius:6px;height:26px;padding:0 8px;display:inline-flex;align-items:center;flex:none;margin-top:3px}
+  .section h2{font-size:22px;line-height:1.35;margin:0 0 4px;font-weight:700;letter-spacing:.01em}
+  .section-desc{margin:0;color:var(--text-2);font-size:13px;line-height:1.7;max-width:860px}
+
+  /* Foundations */
+  .swatches{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px}
+  .swatch{border:1px solid var(--border);border-radius:9px;overflow:hidden;background:#fff;min-width:0}
+  .swatch-color{height:48px;border-bottom:1px solid rgba(15,23,42,.06)}
+  .swatch-info{padding:7px 8px 8px}
+  .swatch-name{font-size:11px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .swatch-hex{font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);margin-top:1px;white-space:nowrap}
+  .mini-grid{display:grid;grid-template-columns:1.05fr .95fr 1fr;gap:18px;margin-top:22px}
+  .mini-card{border:1px solid var(--border);border-radius:12px;padding:16px 16px 14px;background:var(--n25)}
+  .mini-card h4{margin:0 0 12px;font-size:12px;letter-spacing:.04em;color:var(--text-3);font-weight:700}
+  .type-row{display:flex;align-items:baseline;gap:10px;padding:7px 0;border-bottom:1px dashed #e2e8f0}
+  .type-row:last-child{border-bottom:0}
+  .type-row .sample{flex:1;min-width:0;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .type-row .spec{font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);white-space:nowrap}
+  .s-title{font-size:17px;line-height:24px;font-weight:700}
+  .s-heading{font-size:15px;line-height:24px;font-weight:700}
+  .s-body{font-size:13px;line-height:20px}
+  .s-caption{font-size:12px;line-height:18px;color:var(--text-2)}
+  .s-micro{font-size:11px;line-height:16px;color:var(--text-3)}
+  .s-editor{font-size:15px;line-height:26px}
+  .s-mono{font-family:var(--font-mono);font-size:12px;line-height:18px}
+  .space-row{display:flex;align-items:flex-end;gap:7px;margin-bottom:14px}
+  .space-item{display:flex;flex-direction:column;align-items:center;gap:4px;font-family:var(--font-mono);font-size:10px;color:var(--text-3)}
+  .space-bar{background:var(--primary-200);border-radius:2px;width:16px}
+  .radius-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .radius-box{height:40px;flex:1;min-width:58px;background:#fff;border:1px solid var(--border-control);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:10px;color:var(--text-3)}
+  .shadow-row{display:flex;gap:14px;margin-top:14px}
+  .shadow-box{flex:1;height:46px;background:#fff;border-radius:8px;display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:10px;color:var(--text-3)}
+  .note{font-size:11px;line-height:17px;color:var(--text-3);margin:10px 0 0}
+  .note b{color:var(--text-2)}
+
+  /* Demo */
+  .demo-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+  .demo-tab{height:32px;padding:0 14px;border-radius:999px;border:1px solid #d5dfeb;background:#fff;color:var(--text-2);font:inherit;font-size:12px;font-weight:700;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+  .demo-tab:hover{background:var(--n100)}
+  .demo-tab.active{background:var(--text);border-color:var(--text);color:#fff}
+  .demo-stage{background:radial-gradient(circle at 20% 12%,#e4eeff,#f1f5fa 56%,#e6ecf4);border:1px solid #dbe4ef;border-radius:14px;padding:28px;display:flex;justify-content:center;overflow-x:auto}
+  .state-pane{display:none}
+  .state-pane.active{display:flex;justify-content:center}
+  .pane-caption{font-size:12px;line-height:1.7;color:var(--text-2);margin:14px 2px 0}
+  .pane-caption b{color:var(--text)}
+
+  /* App window */
+  .app-window{width:760px;height:560px;flex:none;background:var(--canvas);border-radius:10px;overflow:hidden;position:relative;display:flex;flex-direction:column;border:1px solid rgba(15,23,42,.1);box-shadow:0 26px 64px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.08)}
+  .titlebar{height:32px;flex:none;background:#fff;border-bottom:1px solid #edf1f6;display:flex;align-items:center;justify-content:space-between;padding:0 0 0 12px}
+  .tb-left{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-2);font-weight:700}
+  .tb-left .brand-mark{width:15px;height:15px;border-radius:4px}
+  .win-btns{display:flex;height:100%;align-items:stretch}
+  .win-btns span{width:40px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:11px;line-height:1}
+  .brand-mark{width:24px;height:24px;flex:none;display:block}
+  .app-header{height:48px;flex:none;background:#fff;border-bottom:1px solid var(--border);padding:0 12px 0 16px;display:flex;align-items:center;gap:8px}
+  .brand-name{font-size:15px;line-height:24px;font-weight:700;letter-spacing:.01em;white-space:nowrap;margin-right:2px}
+  .pill{height:26px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;padding:0 9px;font-size:12px;line-height:18px;border:1px solid transparent;white-space:nowrap;max-width:100%}
+  .pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+  .pill .spinner{width:11px;height:11px;border-width:1.75px}
+  .pill-ready{background:var(--success-bg);color:var(--success);border-color:var(--success-bd)}
+  .pill-busy{background:var(--info-bg);color:var(--info);border-color:var(--info-bd)}
+  .pill-detail{font-family:var(--font-mono);font-size:11px;margin-left:2px;opacity:.92;overflow:hidden;text-overflow:ellipsis}
+  .pill-compact .pill-detail{display:none}
+  .grow{flex:1;min-width:0}
+  .icon-btn{width:32px;height:32px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--text-2);position:relative;flex:none}
+  .icon-btn:hover{background:var(--n100);color:var(--text)}
+  .icon-btn.active{background:var(--primary-50);color:var(--primary-700);box-shadow:inset 0 0 0 1px var(--primary-200)}
+  .icon-btn .ic{width:17px;height:17px}
+  .header-icons{display:flex;align-items:center;gap:2px;margin-left:2px}
+  .badge-dot{position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--primary-600);border:1.5px solid #fff}
+
+  .actionbar{height:56px;flex:none;padding:0 16px;display:flex;align-items:center;gap:8px}
+  .btn{height:32px;border-radius:6px;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-family:inherit;font-size:13px;line-height:20px;font-weight:700;border:1px solid transparent;white-space:nowrap;background:transparent;color:var(--text-2);cursor:default}
+  .btn .ic{width:16px;height:16px}
+  .btn-primary{height:36px;background:var(--primary-600);color:#fff}
+  .btn-primary:hover{background:var(--primary-700)}
+  .btn-secondary{background:#fff;border-color:var(--border-control);color:var(--text)}
+  .btn-secondary:hover{background:var(--n100)}
+  .btn-ghost:hover{background:var(--n100);color:var(--text)}
+  .btn-danger{background:transparent;color:var(--danger)}
+  .btn-danger:hover{background:var(--danger-bg)}
+  .btn-disabled,.btn[disabled]{background:var(--n100);border-color:var(--border);color:var(--text-disabled)}
+  .btn-sm{height:28px;padding:0 10px;font-size:12px}
+  .shortcut-hint{margin-left:auto;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-3);white-space:nowrap}
+  kbd{font-family:var(--font-mono);font-size:11px;line-height:16px;padding:1px 5px;border-radius:4px;background:var(--n100);border:1px solid var(--border);border-bottom-color:var(--border-strong);color:var(--text-2);white-space:nowrap}
+
+  .feedback{padding:0 16px 8px;flex:none}
+  .progress{position:relative;height:2px;border-radius:2px;background:var(--primary-100);overflow:hidden;margin-bottom:8px}
+  .progress::after{content:"";position:absolute;top:0;bottom:0;width:36%;left:-38%;background:var(--primary-600);border-radius:2px;animation:indeterminate 1.15s ease-in-out infinite}
+  @keyframes indeterminate{0%{left:-38%}100%{left:100%}}
+  .workspace{flex:1;min-height:0;padding:0 16px 16px;display:flex;gap:12px}
+  .editor-card{flex:1;min-width:0;min-height:0;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 1px 2px rgba(15,23,42,.04);padding:16px;display:flex;flex-direction:column;position:relative;overflow:hidden}
+  .card-head{height:32px;flex:none;display:flex;align-items:center;gap:10px}
+  .card-title{font-size:15px;line-height:24px;font-weight:700;color:var(--text);white-space:nowrap}
+  .card-meta{font-size:12px;line-height:18px;color:var(--text-3);white-space:nowrap}
+  .card-head .btn{margin-left:auto}
+  .card-divider{height:1px;background:var(--divider);margin:0 0 12px;flex:none}
+  .editor-body{flex:1;min-height:0;overflow:hidden;font-size:15px;line-height:26px;color:var(--text);padding-right:4px}
+  .editor-body p{margin:0 0 0}
+  .editor-body .para-gap{height:0}
+
+  /* Empty */
+  .empty-state{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding-bottom:8px}
+  .empty-icon{width:56px;height:56px;border-radius:50%;background:var(--primary-50);color:var(--primary-600);display:flex;align-items:center;justify-content:center;border:1px solid #dbeafe}
+  .empty-icon .ic{width:26px;height:26px}
+  .empty-title{font-size:17px;line-height:24px;font-weight:700;margin-top:12px;color:var(--text)}
+  .empty-desc{font-size:13px;line-height:20px;color:var(--text-3);margin-top:6px;max-width:470px}
+  .empty-link{display:inline-flex;align-items:center;gap:6px;font-size:13px;line-height:20px;color:var(--primary-600);font-weight:700;margin-top:10px}
+  .empty-link .ic{width:15px;height:15px}
+
+  /* Toast */
+  .toast{position:absolute;left:50%;bottom:24px;transform:translateX(-50%);height:36px;background:var(--text);color:#fff;border-radius:8px;padding:0 12px;display:inline-flex;align-items:center;gap:8px;font-size:13px;line-height:20px;font-weight:700;box-shadow:0 10px 30px rgba(15,23,42,.22);white-space:nowrap;z-index:6}
+  .toast .ic{width:15px;height:15px;color:#BBF7D0}
+
+  /* Busy */
+  .busy-wrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+  .busy-text{font-size:15px;line-height:26px;color:var(--text);opacity:.32;overflow:hidden;padding-right:4px}
+  .busy-overlay{position:absolute;inset:-16px;background:linear-gradient(180deg,rgba(255,255,255,.58),rgba(255,255,255,.92));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}
+  .busy-chip{display:inline-flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--info-bd);border-radius:999px;padding:8px 14px;font-size:12px;line-height:18px;font-weight:700;color:var(--info);box-shadow:0 4px 14px rgba(15,23,42,.08)}
+  .busy-note{font-size:12px;line-height:18px;color:var(--text-3)}
+  .spinner{width:14px;height:14px;border-radius:50%;border:2px solid var(--primary-200);border-top-color:var(--primary-600);animation:spin .8s linear infinite;flex:none}
+  .spinner.info{border-color:var(--info-bd);border-top-color:var(--info)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  /* Compare */
+  .compare-head{height:32px;flex:none;display:flex;align-items:center;gap:10px}
+  .compare-sub{font-size:12px;line-height:18px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .compare-head .btn{margin-left:auto}
+  .compare-table{flex:1;min-height:0;margin-top:12px;border-top:1px solid var(--border);overflow:hidden}
+  .c-row{display:grid;grid-template-columns:32px minmax(0,1fr) minmax(0,1.16fr);align-items:stretch}
+  .c-head{background:var(--n25);border-bottom:1px solid var(--border);color:var(--text-2);font-size:12px;line-height:18px;font-weight:700}
+  .c-num{font-family:var(--font-mono);font-size:11px;line-height:16px;color:var(--text-3);text-align:right;padding:11px 6px 11px 0;border-bottom:1px solid var(--divider)}
+  .c-head .c-num{border-bottom:0;padding-top:8px;padding-bottom:8px;text-align:center;padding-right:0}
+  .c-cell{padding:10px 12px;font-size:13px;line-height:22px;border-bottom:1px solid var(--divider);color:var(--text);min-width:0}
+  .c-cell.source{color:#334155}
+  .c-cell.target{border-left:1px solid var(--divider)}
+  .c-head .c-cell{padding-top:7px;padding-bottom:7px;border-bottom:0;color:var(--text-2)}
+
+  /* Drawer */
+  .drawer{width:288px;flex:none;min-height:0;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 1px 2px rgba(15,23,42,.04);padding:10px;display:flex;flex-direction:column}
+  .drawer-head{height:36px;flex:none;display:flex;align-items:center;gap:7px}
+  .drawer-title{font-size:15px;line-height:24px;font-weight:700;white-space:nowrap}
+  .count-pill{height:20px;padding:0 7px;border-radius:999px;background:var(--n100);color:var(--text-2);font-family:var(--font-mono);font-size:11px;display:inline-flex;align-items:center;white-space:nowrap}
+  .drawer-head .spacer{flex:1}
+  .drawer-head .btn{color:var(--danger)}
+  .drawer-head .icon-btn{width:24px;height:24px}
+  .drawer-head .icon-btn .ic{width:14px;height:14px}
+  .hist-list{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding-top:6px}
+  .hist-item{height:76px;flex:none;border-radius:6px;padding:8px 10px;background:var(--n25);display:flex;flex-direction:column;position:relative;overflow:hidden}
+  .hist-item:hover{background:var(--n100)}
+  .hist-item.selected{background:var(--primary-50);box-shadow:inset 0 0 0 1px var(--primary-200),inset 3px 0 0 var(--primary-600)}
+  .hist-summary{font-size:13px;line-height:19px;color:var(--text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;height:38px}
+  .hist-meta-row{height:20px;margin-top:auto;display:flex;align-items:center;gap:4px}
+  .hist-meta{font-family:var(--font-mono);font-size:10.5px;line-height:16px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hist-actions{margin-left:auto;display:flex;gap:2px;opacity:0;flex:none}
+  .hist-item:hover .hist-actions,.hist-item.selected .hist-actions{opacity:1}
+  .mini-icon-btn{width:24px;height:24px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+  .mini-icon-btn:hover{background:#fff;color:var(--primary-700)}
+  .mini-icon-btn .ic{width:14px;height:14px}
+  .drawer-foot{height:32px;flex:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--divider);display:flex;align-items:center;gap:8px;font-size:11px;line-height:16px;color:var(--text-3);white-space:nowrap}
+  .drawer-foot .link{margin-left:auto;color:var(--primary-600);font-weight:700}
+
+  /* Narrow */
+  .narrow-row{display:flex;gap:28px;align-items:flex-start;flex-wrap:wrap}
+  .narrow-window{width:420px;height:360px;flex:none;background:var(--canvas);border:1px solid rgba(15,23,42,.1);border-radius:10px;box-shadow:0 26px 64px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.08);position:relative;overflow:hidden;display:flex;flex-direction:column}
+  .narrow-window .app-header{height:48px;padding:0 12px 0 12px;gap:6px}
+  .narrow-window .brand-name{font-size:13px}
+  .narrow-window .brand-mark{width:22px;height:22px;border-radius:5px}
+  .narrow-window .icon-btn{width:28px;height:28px}
+  .narrow-window .icon-btn .ic{width:16px;height:16px}
+  .narrow-window .actionbar{height:56px;padding:0 12px;gap:6px}
+  .narrow-window .btn{padding:0 9px;gap:5px}
+  .narrow-window .btn-primary{padding:0 10px}
+  .narrow-window .workspace{padding:0 12px 12px}
+  .narrow-window .editor-card{padding:12px}
+  .narrow-window .editor-body{font-size:14px;line-height:24px}
+  .narrow-notes{flex:1;min-width:260px;padding-top:6px}
+  .narrow-notes h4{margin:0 0 10px;font-size:14px;font-weight:700}
+  .check-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:9px}
+  .check-list li{display:flex;gap:8px;font-size:12px;line-height:18px;color:var(--text-2)}
+  .check-list .ic{width:15px;height:15px;color:var(--success);margin-top:2px}
+  .check-list b{color:var(--text)}
+
+  /* Settings modal */
+  .settings-stage{background:radial-gradient(circle at 22% 14%,#dde8ff,#e9eef7 55%,#dde5f0);border:1px solid #dbe4ef;border-radius:14px;padding:34px 20px;display:flex;justify-content:center;overflow-x:auto}
+  .modal{width:640px;height:512px;flex:none;background:#fff;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 24px 64px rgba(15,23,42,.28),0 2px 8px rgba(15,23,42,.12);border:1px solid rgba(15,23,42,.08)}
+  .modal-head{height:56px;flex:none;display:flex;align-items:center;padding:0 16px 0 24px;border-bottom:1px solid var(--divider)}
+  .modal-title{font-size:17px;line-height:24px;font-weight:700}
+  .modal-head .icon-btn{margin-left:auto;width:28px;height:28px}
+  .modal-head .icon-btn .ic{width:15px;height:15px}
+  .modal-body{flex:1;min-height:0;display:flex}
+  .settings-nav{width:148px;flex:none;background:var(--n25);border-right:1px solid var(--border);padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+  .nav-item{height:36px;border-radius:6px;padding:0 9px 0 10px;display:flex;align-items:center;gap:8px;font-size:13px;line-height:20px;font-weight:700;color:var(--text-2);white-space:nowrap;position:relative}
+  .nav-item .ic{width:16px;height:16px;color:var(--text-3)}
+  .nav-item:hover{background:var(--n100)}
+  .nav-item.active{background:var(--primary-50);color:var(--primary-700);box-shadow:inset 0 0 0 1px #dbeafe}
+  .nav-item.active .ic{color:var(--primary-600)}
+  .nav-item.active::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--primary-600)}
+  .nav-spacer{flex:1}
+  .nav-version{font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);padding:8px 10px 2px}
+  .settings-content{flex:1;min-width:0;padding:20px 24px;overflow:hidden}
+  .content-title{font-size:15px;line-height:24px;font-weight:700}
+  .content-desc{font-size:12px;line-height:18px;color:var(--text-3);margin-top:3px}
+  .field{display:grid;grid-template-columns:136px minmax(0,1fr);gap:16px;margin-top:16px}
+  .field-label{font-size:13px;line-height:20px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:6px;align-content:flex-start}
+  .tag-restart{font-size:11px;line-height:16px;font-weight:400;padding:1px 5px;border-radius:4px;background:var(--n100);border:1px solid var(--border);color:var(--text-2);white-space:nowrap}
+  .field-ctl{min-width:0}
+  .seg{display:inline-flex;height:32px;background:var(--n100);border-radius:6px;padding:2px;gap:2px;align-items:stretch}
+  .seg-item{height:28px;padding:0 11px;border-radius:4px;display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:18px;font-weight:700;color:var(--text-2);white-space:nowrap}
+  .seg-item small{font-family:var(--font-mono);font-size:10.5px;font-weight:400;color:var(--text-3)}
+  .seg-item.on{background:#fff;color:var(--primary-700);box-shadow:0 1px 2px rgba(15,23,42,.1)}
+  .seg-item.on small{color:var(--primary-700);opacity:.8}
+  .help{font-size:12px;line-height:18px;color:var(--text-3);margin-top:5px}
+  .input-row{display:flex;gap:8px;align-items:center}
+  .input{height:32px;flex:1;min-width:0;border:1px solid var(--border-control);border-radius:6px;background:#fff;display:flex;align-items:center;padding:0 10px;font-size:13px;line-height:20px;color:var(--text-3);gap:6px}
+  .input .ph{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .num-input{width:88px;height:32px;border:1px solid var(--border-control);border-radius:6px;background:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 8px;font-family:var(--font-mono);font-size:13px;color:var(--text)}
+  .num-input .steppers{display:flex;flex-direction:column;gap:1px;color:var(--text-3);font-size:8px;line-height:9px}
+  .num-suffix{font-size:12px;color:var(--text-3);margin-left:7px}
+  .num-wrap{display:flex;align-items:center}
+  .callout{display:flex;gap:8px;margin-top:18px;padding:10px 12px;border-radius:8px;background:var(--info-bg);border:1px solid var(--info-bd);color:var(--info);font-size:12px;line-height:18px}
+  .callout .ic{width:16px;height:16px;margin-top:1px}
+  .callout b{font-weight:700}
+  .modal-foot{height:64px;flex:none;background:var(--n25);border-top:1px solid var(--border);padding:0 20px 0 24px;display:flex;align-items:center;gap:8px}
+  .foot-status{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--warning);font-weight:700;white-space:nowrap}
+  .foot-status .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+  .foot-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+  .foot-actions .btn{height:32px}
+  .foot-actions .btn-primary{height:32px}
+
+  /* Components */
+  .comp-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .comp-card{border:1px solid var(--border);border-radius:12px;padding:18px;background:var(--n25)}
+  .comp-card h4{margin:0 0 14px;font-size:12px;line-height:18px;letter-spacing:.04em;color:var(--text-3);font-weight:700}
+  .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .row + .row{margin-top:12px}
+  .comp-caption{font-size:11px;line-height:16px;color:var(--text-3);margin:8px 0 0}
+  .comp-caption b{color:var(--text-2);font-weight:700}
+  .field-demo{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+  .field-demo:last-child{margin-bottom:0}
+  .field-demo .lab{font-size:12px;font-weight:700;color:var(--text-2)}
+  .input.focus{border-color:var(--primary-600);box-shadow:0 0 0 3px rgba(37,99,235,.16);color:var(--text)}
+  .input.error{border-color:#DC2626}
+  .err-text{font-size:12px;line-height:18px;color:var(--danger)}
+  .switch{width:36px;height:20px;border-radius:999px;background:var(--border-control);position:relative;flex:none}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.18)}
+  .switch.on{background:var(--primary-600)}
+  .switch.on::after{left:18px}
+  .switch.off{background:var(--border-control)}
+  .pill-neutral{background:var(--n100);color:var(--text-3);border-color:var(--border)}
+  .pill-danger{background:var(--danger-bg);color:var(--danger);border-color:var(--danger-bd)}
+  .pill-warning{background:var(--warning-bg);color:var(--warning);border-color:var(--warning-bd)}
+  .alert{display:flex;gap:9px;align-items:flex-start;border-radius:8px;padding:10px 12px;font-size:12px;line-height:18px;border:1px solid transparent}
+  .alert .ic{width:16px;height:16px;margin-top:1px}
+  .alert b{display:block;font-size:13px;line-height:20px;font-weight:700}
+  .alert-danger{background:var(--danger-bg);border-color:var(--danger-bd);color:var(--danger)}
+  .alert-warning{background:var(--warning-bg);border-color:var(--warning-bd);color:var(--warning)}
+  .alert-info{background:var(--info-bg);border-color:var(--info-bd);color:var(--info)}
+  .alert + .alert{margin-top:8px}
+  .toast-demo{height:36px;padding:0 12px;border-radius:8px;background:var(--text);color:#fff;display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;box-shadow:0 10px 30px rgba(15,23,42,.2)}
+  .toast-demo .ic{width:15px;height:15px;color:#BBF7D0}
+  .tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:4px;background:var(--n100);color:var(--text-2);font-size:12px;line-height:18px;font-weight:700;white-space:nowrap}
+  .tag.primary{background:var(--primary-50);color:var(--primary-700)}
+  .code{font-family:var(--font-mono);font-size:11px;line-height:16px;background:var(--n100);border:1px solid var(--border);border-radius:4px;padding:2px 6px;color:var(--text-2)}
+  .icon-gallery{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px}
+  .icon-cell{height:48px;border:1px solid var(--border);border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+  .icon-cell .ic{width:18px;height:18px}
+  .icon-cell.dark{background:var(--primary-600);color:#fff;border-color:var(--primary-600)}
+
+  .footer-note{margin-top:26px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:#64748b;font-size:12px;line-height:1.7;padding:0 4px}
+  .footer-note b{color:#334155}
+
+  @media (max-width:900px){
+    .page{padding:18px 12px 48px}
+    .hero{padding:28px 22px 26px;border-radius:16px}
+    .hero h1{font-size:28px}
+    .section{padding:22px 16px 24px;border-radius:14px}
+    .swatches{grid-template-columns:repeat(4,minmax(0,1fr))}
+    .mini-grid,.comp-grid{grid-template-columns:1fr}
+    .demo-stage,.settings-stage{padding:16px;justify-content:flex-start}
+    .icon-gallery{grid-template-columns:repeat(6,minmax(0,1fr))}
+  }
+  @media (prefers-reduced-motion:reduce){
+    .spinner,.progress::after{animation:none}
+  }
+</style>
+</head>
+<body>
+
+<!-- Icon sprite: 24px grid, 1.75px stroke -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M7 12h10"/></symbol>
+  <symbol id="i-languages" viewBox="0 0 24 24"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-circle-x" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.63a1 1 0 0 1 3 3L12.37 14.64a2 2 0 0 1-.85.5l-2.88.85a.5.5 0 0 1-.62-.62l.84-2.88a2 2 0 0 1 .51-.85z"/></symbol>
+  <symbol id="i-text" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 8h8"/><path d="M8 12h5"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13H8"/><path d="M16 17H8"/><path d="M16 13h-2"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+</svg>
+
+<div class="page">
+
+  <header class="hero">
+    <div class="hero-kicker">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+      天若 OCR · 桌面端 UI 改版方案 v2.0
+    </div>
+    <h1>把结果放在第一位</h1>
+    <p>视觉基线已经成形，下一步是让操作层级跟着状态走、让成果不被静默丢弃、让每个控件都来自同一套令牌与图标。以下是主窗口五态、设置模态与组件规范的 1:1 逻辑像素预览。</p>
+    <div class="hero-chips">
+      <span class="chip"><b>默认</b> 760×560</span>
+      <span class="chip"><b>最小</b> 420×360</span>
+      <span class="chip">亮色主题 · egui 0.38.1</span>
+      <span class="chip">24 格线性图标 · 1.75px</span>
+      <span class="chip">主色 #2563EB</span>
+      <span class="chip">5 个主窗口状态</span>
+    </div>
+    <div class="hero-meta">
+      <div><strong>1 个主按钮</strong>每个状态只保留一个实心主操作</div>
+      <div><strong>0 个死路</strong>未配置的翻译直达设置对应分区</div>
+      <div><strong>0 处静默丢失</strong>对照态查找/合并先保留或确认</div>
+      <div><strong>≥ 4.5:1</strong>正文与辅助文字对比度底线</div>
+    </div>
+  </header>
+
+  <!-- 01 Foundations -->
+  <section class="section" id="foundations">
+    <div class="section-head">
+      <span class="sec-index">01</span>
+      <div>
+        <h2>设计基线</h2>
+        <p class="section-desc">保留现有蓝色主色与 Slate 中性体系，调整 4 个对比度/边界令牌，并把字体、图标、焦点环真正落到统一规格上。</p>
+      </div>
+    </div>
+
+    <div class="swatches">
+      <div class="swatch"><div class="swatch-color" style="background:#EFF6FF"></div><div class="swatch-info"><div class="swatch-name">PRIMARY_50</div><div class="swatch-hex">#EFF6FF</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#DBEAFE"></div><div class="swatch-info"><div class="swatch-name">PRIMARY_100</div><div class="swatch-hex">#DBEAFE</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#BFDBFE"></div><div class="swatch-info"><div class="swatch-name">PRIMARY_200</div><div class="swatch-hex">#BFDBFE</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#2563EB"></div><div class="swatch-info"><div class="swatch-name">PRIMARY_600</div><div class="swatch-hex">#2563EB · 5.17:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#1D4ED8"></div><div class="swatch-info"><div class="swatch-name">PRIMARY_700</div><div class="swatch-hex">#1D4ED8 · 6.70:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#FFFFFF"></div><div class="swatch-info"><div class="swatch-name">SURFACE</div><div class="swatch-hex">#FFFFFF</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#F8FAFC"></div><div class="swatch-info"><div class="swatch-name">N25</div><div class="swatch-hex">#F8FAFC</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#F5F7FA"></div><div class="swatch-info"><div class="swatch-name">CANVAS</div><div class="swatch-hex">#F5F7FA</div></div></div>
+
+      <div class="swatch"><div class="swatch-color" style="background:#F1F5F9"></div><div class="swatch-info"><div class="swatch-name">N100</div><div class="swatch-hex">#F1F5F9</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#E2E8F0"></div><div class="swatch-info"><div class="swatch-name">BORDER</div><div class="swatch-hex">#E2E8F0</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#7C8BA1"></div><div class="swatch-info"><div class="swatch-name">BORDER_CONTROL</div><div class="swatch-hex">#7C8BA1 · 3.46:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#5F6F85"></div><div class="swatch-info"><div class="swatch-name">TEXT_TERTIARY</div><div class="swatch-hex">#5F6F85 · 5.12:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#475569"></div><div class="swatch-info"><div class="swatch-name">TEXT_SECONDARY</div><div class="swatch-hex">#475569 · 7.58:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#0F172A"></div><div class="swatch-info"><div class="swatch-name">TEXT_PRIMARY</div><div class="swatch-hex">#0F172A · 17.85:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#F0FDF4;border-bottom:1px solid #BBF7D0"></div><div class="swatch-info"><div class="swatch-name">SUCCESS / BG</div><div class="swatch-hex">#15803D · 4.79:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#FFFBEB;border-bottom:1px solid #FDE68A"></div><div class="swatch-info"><div class="swatch-name">WARNING / BG</div><div class="swatch-hex">#B45309 · 4.84:1</div></div></div>
+
+      <div class="swatch"><div class="swatch-color" style="background:#FEF2F2;border-bottom:1px solid #FECACA"></div><div class="swatch-info"><div class="swatch-name">DANGER / BG</div><div class="swatch-hex">#B91B1C · 5.93:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#EFF6FF;border-bottom:1px solid #BFDBFE"></div><div class="swatch-info"><div class="swatch-name">INFO / BG</div><div class="swatch-hex">#1E40AF · 8.01:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#FCD34D"></div><div class="swatch-info"><div class="swatch-name">MATCH_CURRENT</div><div class="swatch-hex">#FCD34D + 下划线</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:linear-gradient(90deg,#FFFFFF 0 50%,#1D4ED8 50% 100%)"></div><div class="swatch-info"><div class="swatch-name">FOCUS RING</div><div class="swatch-hex">白间隙 + #1D4ED8</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:rgba(15,23,42,.36)"></div><div class="swatch-info"><div class="swatch-name">MODAL_DIM</div><div class="swatch-hex">rgba(15,23,42,.36)</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:repeating-linear-gradient(45deg,#E2E8F0 0 4px,#F8FAFC 4px 8px)"></div><div class="swatch-info"><div class="swatch-name">DIVIDER</div><div class="swatch-hex">#EEF2F7</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#0F172A"></div><div class="swatch-info"><div class="swatch-name">TOAST_BG</div><div class="swatch-hex">#0F172A · 17.85:1</div></div></div>
+      <div class="swatch"><div class="swatch-color" style="background:#FFFFFF;border-bottom:1px solid #E2E8F0"></div><div class="swatch-info"><div class="swatch-name">TEXT_DISABLED</div><div class="swatch-hex">#7C8BA1 · 3.46:1</div></div></div>
+    </div>
+
+    <div class="mini-grid">
+      <div class="mini-card">
+        <h4>字体与层级</h4>
+        <div class="type-row"><span class="sample s-title">把结果放在第一位</span><span class="spec">Title 17/24 Bold</span></div>
+        <div class="type-row"><span class="sample s-heading">识别结果</span><span class="spec">Heading 15/24 Bold</span></div>
+        <div class="type-row"><span class="sample s-body">默认正文、帮助文案与列表标题</span><span class="spec">Body 13/20 Regular</span></div>
+        <div class="type-row"><span class="sample s-caption">辅助说明与元信息</span><span class="spec">Caption 12/18</span></div>
+        <div class="type-row"><span class="sample s-micro">刚刚 · 78 字符 · 0.72 s</span><span class="spec">Micro 11/16</span></div>
+        <div class="type-row"><span class="sample s-editor">OCR 正文编辑区 15/26</span><span class="spec">Editor 15/26</span></div>
+        <div class="type-row"><span class="sample s-mono">C:\Program Files\Tianruo\models</span><span class="spec">Mono 12/18</span></div>
+        <p class="note"><b>字体族：</b>Segoe UI → Microsoft YaHei UI → Microsoft YaHei；等宽 Cascadia Mono → Consolas。中文只用 Regular / Bold 两档，行高随样式显式应用。</p>
+      </div>
+
+      <div class="mini-card">
+        <h4>间距与圆角</h4>
+        <div class="space-row" aria-hidden="true">
+          <div class="space-item"><div class="space-bar" style="height:4px"></div>4</div>
+          <div class="space-item"><div class="space-bar" style="height:8px"></div>8</div>
+          <div class="space-item"><div class="space-bar" style="height:12px"></div>12</div>
+          <div class="space-item"><div class="space-bar" style="height:16px"></div>16</div>
+          <div class="space-item"><div class="space-bar" style="height:20px"></div>20</div>
+          <div class="space-item"><div class="space-bar" style="height:24px"></div>24</div>
+          <div class="space-item"><div class="space-bar" style="height:32px"></div>32</div>
+          <div class="space-item"><div class="space-bar" style="height:40px"></div>40</div>
+        </div>
+        <div class="radius-row">
+          <div class="radius-box" style="border-radius:4px">4</div>
+          <div class="radius-box" style="border-radius:6px">6</div>
+          <div class="radius-box" style="border-radius:8px">8</div>
+          <div class="radius-box" style="border-radius:12px">12</div>
+          <div class="radius-box" style="border-radius:999px;min-width:64px">full</div>
+        </div>
+        <p class="note"><b>4px 基础单位，8px 宏观节奏。</b>页面左右 16、卡片内边距 16、模态左右 24；控件高 36/32/28，输入与选择统一 32；图标热区 32/28/24。</p>
+      </div>
+
+      <div class="mini-card">
+        <h4>阴影与焦点</h4>
+        <div class="shadow-row">
+          <div class="shadow-box" style="box-shadow:0 1px 2px rgba(15,23,42,.06)">Card 0/1/2</div>
+          <div class="shadow-box" style="box-shadow:0 8px 24px rgba(15,23,42,.12)">Menu 0/8/24</div>
+          <div class="shadow-box" style="box-shadow:0 24px 64px rgba(15,23,42,.28)">Dialog 0/24/64</div>
+        </div>
+        <div class="row" style="margin-top:14px">
+          <button class="btn btn-primary" style="box-shadow:0 0 0 2px #fff,0 0 0 4px #1D4ED8">主按钮焦点态</button>
+          <div class="input focus" style="width:170px;box-shadow:0 0 0 3px rgba(37,99,235,.16);border-color:#2563EB"><span>输入框焦点态</span></div>
+        </div>
+        <p class="note"><b>焦点不再用 #93C5FD（1.80:1）。</b>改为 2px #1D4ED8 外环 + 2px 白色间隙，对白底 6.70:1；输入框用 1px #2563EB + 3px 16% 光晕。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 Main window -->
+  <section class="section" id="mainwindow">
+    <div class="section-head">
+      <span class="sec-index">02</span>
+      <div>
+        <h2>主窗口 · 状态化操作栏</h2>
+        <p class="section-desc">历史与设置移到头部右侧，操作栏只放当前真正可用的动作；每个状态只有一个实心主按钮。点击切换五种状态查看。</p>
+      </div>
+    </div>
+
+    <div class="demo-tabs" role="tablist" aria-label="主窗口状态">
+      <button class="demo-tab active" role="tab" aria-selected="true" data-state="empty">空状态</button>
+      <button class="demo-tab" role="tab" aria-selected="false" data-state="result">识别结果</button>
+      <button class="demo-tab" role="tab" aria-selected="false" data-state="busy">识别中</button>
+      <button class="demo-tab" role="tab" aria-selected="false" data-state="compare">翻译对照</button>
+      <button class="demo-tab" role="tab" aria-selected="false" data-state="history">历史抽屉</button>
+    </div>
+
+    <div class="demo-stage">
+      <!-- EMPTY -->
+      <div class="state-pane active" data-pane="empty">
+        <div class="app-window" role="img" aria-label="空状态主窗口示意">
+          <div class="titlebar">
+            <span class="tb-left"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>天若 OCR</span>
+            <span class="win-btns"><span>—</span><span>□</span><span>×</span></span>
+          </div>
+          <div class="app-header">
+            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+            <span class="brand-name">天若 OCR</span>
+            <span class="pill pill-ready"><span class="dot"></span><span>就绪</span><span class="pill-detail">PP-OCRv6 · 均衡 small</span></span>
+            <span class="grow"></span>
+            <span class="header-icons">
+              <span class="icon-btn" title="历史 (Ctrl+H)"><svg class="ic"><use href="#i-history"/></svg></span>
+              <span class="icon-btn" title="设置 (Ctrl+,)"><svg class="ic"><use href="#i-settings"/></svg></span>
+            </span>
+          </div>
+          <div class="actionbar">
+            <button class="btn btn-primary"><svg class="ic"><use href="#i-scan"/></svg>截图识别</button>
+            <span class="shortcut-hint">按 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F4</kbd> 随时截图</span>
+          </div>
+          <div class="workspace">
+            <div class="editor-card">
+              <div class="empty-state">
+                <div class="empty-icon"><svg class="ic"><use href="#i-scan"/></svg></div>
+                <div class="empty-title">拖入图片，或框选屏幕文字</div>
+                <div class="empty-desc">支持 PNG、JPEG，也可以粘贴或直接输入文字；框选时按 Esc 或右键取消</div>
+                <div class="empty-link"><svg class="ic"><use href="#i-edit"/></svg>在此粘贴或输入文字</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RESULT -->
+      <div class="state-pane" data-pane="result">
+        <div class="app-window" role="img" aria-label="识别结果主窗口示意">
+          <div class="titlebar">
+            <span class="tb-left"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>天若 OCR</span>
+            <span class="win-btns"><span>—</span><span>□</span><span>×</span></span>
+          </div>
+          <div class="app-header">
+            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+            <span class="brand-name">天若 OCR</span>
+            <span class="pill pill-ready"><span class="dot"></span><span>就绪</span><span class="pill-detail">PP-OCRv6 · 均衡 small</span></span>
+            <span class="grow"></span>
+            <span class="header-icons">
+              <span class="icon-btn" title="历史 (Ctrl+H)"><svg class="ic"><use href="#i-history"/></svg></span>
+              <span class="icon-btn" title="设置 (Ctrl+,)"><svg class="ic"><use href="#i-settings"/></svg></span>
+            </span>
+          </div>
+          <div class="actionbar">
+            <button class="btn btn-primary"><svg class="ic"><use href="#i-copy"/></svg>复制全部</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-scan"/></svg>截图识别</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-languages"/></svg>翻译</button>
+            <button class="btn btn-ghost"><svg class="ic"><use href="#i-more"/></svg>更多<svg class="ic" style="width:13px;height:13px"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <div class="workspace">
+            <div class="editor-card">
+              <div class="card-head">
+                <span class="card-title">识别结果</span>
+                <span class="card-meta">78 字符 · 5 行</span>
+                <button class="btn btn-ghost btn-sm"><svg class="ic"><use href="#i-trash"/></svg>清空</button>
+              </div>
+              <div class="card-divider"></div>
+              <div class="editor-body">
+                会议纪要<br>
+                1. 本周完成 OCR 推理链路优化，平均耗时下降约 18%。<br>
+                2. 下周重点验证多屏与 125% / 150% 缩放下的框选体验。<br>
+                3. 翻译结果需与原文逐行对应，并保留空行。
+              </div>
+            </div>
+          </div>
+          <div class="toast"><svg class="ic"><use href="#i-check"/></svg>已复制 78 个字符</div>
+        </div>
+      </div>
+
+      <!-- BUSY -->
+      <div class="state-pane" data-pane="busy">
+        <div class="app-window" role="img" aria-label="识别中主窗口示意">
+          <div class="titlebar">
+            <span class="tb-left"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>天若 OCR</span>
+            <span class="win-btns"><span>—</span><span>□</span><span>×</span></span>
+          </div>
+          <div class="app-header">
+            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+            <span class="brand-name">天若 OCR</span>
+            <span class="pill pill-busy"><span class="spinner"></span><span>正在识别… 0.8 s</span><span class="pill-detail">PP-OCRv6 · 均衡 small</span></span>
+            <span class="grow"></span>
+            <span class="header-icons">
+              <span class="icon-btn" title="历史 (Ctrl+H)"><svg class="ic"><use href="#i-history"/></svg></span>
+              <span class="icon-btn" title="设置 (Ctrl+,)"><svg class="ic"><use href="#i-settings"/></svg></span>
+            </span>
+          </div>
+          <div class="actionbar">
+            <button class="btn btn-danger"><svg class="ic"><use href="#i-x"/></svg>取消识别</button>
+            <button class="btn btn-disabled" disabled><svg class="ic"><use href="#i-scan"/></svg>截图识别</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-copy"/></svg>复制原文</button>
+          </div>
+          <div class="feedback"><div class="progress"></div></div>
+          <div class="workspace">
+            <div class="editor-card">
+              <div class="card-head">
+                <span class="card-title">识别结果</span>
+                <span class="card-meta">78 字符 · 5 行</span>
+                <button class="btn btn-ghost btn-sm btn-disabled" disabled><svg class="ic"><use href="#i-trash"/></svg>清空</button>
+              </div>
+              <div class="card-divider"></div>
+              <div class="busy-wrap">
+                <div class="busy-text">
+                  会议纪要<br>
+                  1. 本周完成 OCR 推理链路优化，平均耗时下降约 18%。<br>
+                  2. 下周重点验证多屏与 125% / 150% 缩放下的框选体验。<br>
+                  3. 翻译结果需与原文逐行对应，并保留空行。
+                </div>
+                <div class="busy-overlay">
+                  <span class="busy-chip"><span class="spinner info"></span>正在识别新图片… 0.8 s</span>
+                  <span class="busy-note">已有文本已保留</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- COMPARE -->
+      <div class="state-pane" data-pane="compare">
+        <div class="app-window" role="img" aria-label="翻译对照主窗口示意">
+          <div class="titlebar">
+            <span class="tb-left"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>天若 OCR</span>
+            <span class="win-btns"><span>—</span><span>□</span><span>×</span></span>
+          </div>
+          <div class="app-header">
+            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+            <span class="brand-name">天若 OCR</span>
+            <span class="pill pill-ready"><span class="dot"></span><span>就绪</span><span class="pill-detail">PP-OCRv6 · 均衡 small</span></span>
+            <span class="grow"></span>
+            <span class="header-icons">
+              <span class="icon-btn active" title="历史 (Ctrl+H)"><svg class="ic"><use href="#i-history"/></svg></span>
+              <span class="icon-btn" title="设置 (Ctrl+,)"><svg class="ic"><use href="#i-settings"/></svg></span>
+            </span>
+          </div>
+          <div class="actionbar">
+            <button class="btn btn-primary"><svg class="ic"><use href="#i-copy"/></svg>复制译文</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-refresh"/></svg>重新翻译</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-scan"/></svg>截图识别</button>
+            <button class="btn btn-ghost"><svg class="ic"><use href="#i-more"/></svg>更多<svg class="ic" style="width:13px;height:13px"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <div class="workspace">
+            <div class="editor-card">
+              <div class="compare-head">
+                <span class="card-title">翻译对照</span>
+                <span class="compare-sub">谷歌翻译 · 自动检测 → 英文</span>
+                <button class="btn btn-secondary btn-sm"><svg class="ic" style="width:14px;height:14px"><use href="#i-arrow-left"/></svg>编辑原文</button>
+              </div>
+              <div class="compare-table">
+                <div class="c-row c-head"><div class="c-num">#</div><div class="c-cell">原文</div><div class="c-cell target">译文</div></div>
+                <div class="c-row"><div class="c-num">1</div><div class="c-cell source">会议纪要</div><div class="c-cell target">Meeting Minutes</div></div>
+                <div class="c-row"><div class="c-num">2</div><div class="c-cell source">本周完成 OCR 推理链路优化，平均耗时下降约 18%。</div><div class="c-cell target">This week we optimized the OCR inference pipeline, cutting average latency by about 18%.</div></div>
+                <div class="c-row"><div class="c-num">3</div><div class="c-cell source">翻译结果需与原文逐行对应，并保留空行。</div><div class="c-cell target">Translations must align line by line with the source and preserve blank lines.</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- HISTORY -->
+      <div class="state-pane" data-pane="history">
+        <div class="app-window" role="img" aria-label="历史抽屉主窗口示意">
+          <div class="titlebar">
+            <span class="tb-left"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>天若 OCR</span>
+            <span class="win-btns"><span>—</span><span>□</span><span>×</span></span>
+          </div>
+          <div class="app-header">
+            <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+            <span class="brand-name">天若 OCR</span>
+            <span class="pill pill-ready"><span class="dot"></span><span>就绪</span><span class="pill-detail">PP-OCRv6 · 均衡 small</span></span>
+            <span class="grow"></span>
+            <span class="header-icons">
+              <span class="icon-btn active" title="历史 (Ctrl+H)"><svg class="ic"><use href="#i-history"/></svg></span>
+              <span class="icon-btn" title="设置 (Ctrl+,)"><svg class="ic"><use href="#i-settings"/></svg></span>
+            </span>
+          </div>
+          <div class="actionbar">
+            <button class="btn btn-primary"><svg class="ic"><use href="#i-copy"/></svg>复制全部</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-scan"/></svg>截图识别</button>
+            <button class="btn btn-secondary"><svg class="ic"><use href="#i-languages"/></svg>翻译</button>
+            <button class="btn btn-ghost"><svg class="ic"><use href="#i-more"/></svg>更多<svg class="ic" style="width:13px;height:13px"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <div class="workspace">
+            <div class="editor-card">
+              <div class="card-head">
+                <span class="card-title">识别结果</span>
+                <span class="card-meta">78 字符 · 5 行</span>
+                <button class="btn btn-ghost btn-sm"><svg class="ic"><use href="#i-trash"/></svg>清空</button>
+              </div>
+              <div class="card-divider"></div>
+              <div class="editor-body" style="font-size:14px;line-height:24px">
+                会议纪要<br>
+                1. 本周完成 OCR 推理链路优化，平均耗时下降约 18%。<br>
+                2. 下周重点验证多屏与 125% / 150% 缩放下的框选体验。<br>
+                3. 翻译结果需与原文逐行对应，并保留空行。
+              </div>
+            </div>
+            <aside class="drawer">
+              <div class="drawer-head">
+                <span class="drawer-title">识别历史</span>
+                <span class="count-pill">3 条</span>
+                <span class="spacer"></span>
+                <button class="btn btn-ghost btn-sm">清空</button>
+                <span class="icon-btn" title="关闭历史"><svg class="ic"><use href="#i-x"/></svg></span>
+              </div>
+              <div class="hist-list">
+                <div class="hist-item selected">
+                  <div class="hist-summary">会议纪要 1. 本周完成 OCR 推理链路优化，平均耗时下降约 18%。</div>
+                  <div class="hist-meta-row">
+                    <span class="hist-meta">刚刚 · 78 字符 · 0.72 s</span>
+                    <span class="hist-actions"><span class="mini-icon-btn" title="复制"><svg class="ic"><use href="#i-copy"/></svg></span><span class="mini-icon-btn" title="载入编辑"><svg class="ic"><use href="#i-edit"/></svg></span></span>
+                  </div>
+                </div>
+                <div class="hist-item">
+                  <div class="hist-summary">项目周报：本周完成 OCR 推理链路优化，并补齐多屏框选回归。</div>
+                  <div class="hist-meta-row">
+                    <span class="hist-meta">5 分钟前 · 45 字符 · 0.68 s</span>
+                    <span class="hist-actions"><span class="mini-icon-btn" title="复制"><svg class="ic"><use href="#i-copy"/></svg></span><span class="mini-icon-btn" title="载入编辑"><svg class="ic"><use href="#i-edit"/></svg></span></span>
+                  </div>
+                </div>
+                <div class="hist-item">
+                  <div class="hist-summary">发票抬头：天若科技有限公司 纳税人识别号：91310000XXXXXXXX</div>
+                  <div class="hist-meta-row">
+                    <span class="hist-meta">今天 14:20 · 36 字符 · 0.65 s</span>
+                    <span class="hist-actions"><span class="mini-icon-btn" title="复制"><svg class="ic"><use href="#i-copy"/></svg></span><span class="mini-icon-btn" title="载入编辑"><svg class="ic"><use href="#i-edit"/></svg></span></span>
+                  </div>
+                </div>
+              </div>
+              <div class="drawer-foot">仅本次会话保留<span class="link">调整条数</span></div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="pane-caption"><b>交互规则：</b>空态中央不再放按钮，避免与顶栏主按钮重复；有文本时主操作变为「复制全部」；对照态主按钮为「复制译文」，原文复制移入「更多」；忙碌态只保留「取消识别 / 复制原文」；历史抽屉头部可关闭，点条目载入后高亮当前项（中窄屏覆盖时载入后自动关闭）。</p>
+  </section>
+
+  <!-- 03 Narrow -->
+  <section class="section" id="narrow">
+    <div class="section-head">
+      <span class="sec-index">03</span>
+      <div>
+        <h2>最小窗口 · 420×360</h2>
+        <p class="section-desc">窄窗不再折成两排操作栏：头部图标缩到 28，操作栏仍单排 56，编辑区优先。</p>
+      </div>
+    </div>
+    <div class="narrow-row">
+      <div class="narrow-window" role="img" aria-label="420×360 最小窗口示意">
+        <div class="app-header">
+          <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="#2563EB"/><g fill="none" stroke="#fff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V7.5A1.5 1.5 0 0 1 8.5 6H10"/><path d="M14 6h1.5A1.5 1.5 0 0 1 17 7.5V9"/><path d="M17 15v1.5a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 18H8.5A1.5 1.5 0 0 1 7 16.5V15"/><path d="M9 10.5h6"/><path d="M9 13.5h4.5"/></g></svg>
+          <span class="brand-name">天若 OCR</span>
+          <span class="pill pill-ready"><span class="dot"></span><span>就绪</span><span class="pill-detail">PP-OCRv6</span></span>
+          <span class="grow"></span>
+          <span class="header-icons">
+            <span class="icon-btn" title="历史"><svg class="ic"><use href="#i-history"/></svg></span>
+            <span class="icon-btn" title="设置"><svg class="ic"><use href="#i-settings"/></svg></span>
+          </span>
+        </div>
+        <div class="actionbar">
+          <button class="btn btn-primary"><svg class="ic"><use href="#i-copy"/></svg>复制全部</button>
+          <button class="btn btn-secondary"><svg class="ic"><use href="#i-scan"/></svg>截图识别</button>
+          <button class="btn btn-secondary"><svg class="ic"><use href="#i-languages"/></svg>翻译</button>
+          <button class="btn btn-ghost" style="padding:0 7px"><svg class="ic"><use href="#i-more"/></svg></button>
+        </div>
+        <div class="workspace">
+          <div class="editor-card">
+            <div class="card-head" style="height:28px">
+              <span class="card-title" style="font-size:14px">识别结果</span>
+              <span class="card-meta">78 字符 · 5 行</span>
+              <button class="btn btn-ghost btn-sm"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </div>
+            <div class="card-divider" style="margin-top:6px"></div>
+            <div class="editor-body" style="font-size:14px;line-height:24px">
+              会议纪要<br>
+              1. 本周完成 OCR 推理链路优化，平均耗时下降约 18%。<br>
+              2. 下周重点验证多屏与 125% / 150% 缩放下的框选体验。
+            </div>
+          </div>
+        </div>
+        <div class="toast" style="bottom:12px;height:32px;font-size:12px">已复制 78 个字符</div>
+      </div>
+      <div class="narrow-notes">
+        <h4>窄窗验收要点</h4>
+        <ul class="check-list">
+          <li><svg class="ic"><use href="#i-check"/></svg><span><b>单排 56px：</b>最宽组合「复制全部 + 截图识别 + 翻译 + 更多」约 316px，小于 420 窗口内容宽 388px。</span></li>
+          <li><svg class="ic"><use href="#i-check"/></svg><span><b>头部不拥挤：</b>品牌标 22 + 名称 + 仅状态词胶囊 + 28px 图标；模型详情留在 tooltip。</span></li>
+          <li><svg class="ic"><use href="#i-check"/></svg><span><b>编辑区优先：</b>卡片内边距 12，正文仍保持 14–15/24–26，不因窄窗缩小字号。</span></li>
+          <li><svg class="ic"><use href="#i-check"/></svg><span><b>查找栏两行：</b>小于 600 时拆为“查找 + 计数 + ↑↓ + 关闭”和“替换为 + 替换 + 全部替换”，不横向溢出。</span></li>
+          <li><svg class="ic"><use href="#i-check"/></svg><span><b>覆盖抽屉：</b>宽 288 + 遮罩，关闭键在抽屉头内，不再出现压住品牌文字的悬浮「×」。</span></li>
+          <li><svg class="ic"><use href="#i-check"/></svg><span><b>设置紧凑：</b>分区导航改为顶部下拉选择，底栏状态单独占一行，按钮右对齐。</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 Settings -->
+  <section class="section" id="settings">
+    <div class="section-head">
+      <span class="sec-index">04</span>
+      <div>
+        <h2>设置模态 · 640 双栏分区</h2>
+        <p class="section-desc">五个分区替代 15+ 字段的长滚动；翻译配置随服务条件显示；底栏脏状态同时覆盖草稿与密钥；保存提示按实际改动字段生成。</p>
+      </div>
+    </div>
+    <div class="settings-stage">
+      <div class="modal" role="img" aria-label="设置模态示意">
+        <div class="modal-head">
+          <span class="modal-title">设置</span>
+          <span class="icon-btn" title="关闭"><svg class="ic"><use href="#i-x"/></svg></span>
+        </div>
+        <div class="modal-body">
+          <nav class="settings-nav" aria-label="设置分区">
+            <div class="nav-item active"><svg class="ic"><use href="#i-sliders"/></svg>识别引擎</div>
+            <div class="nav-item"><svg class="ic"><use href="#i-text"/></svg>输出</div>
+            <div class="nav-item"><svg class="ic"><use href="#i-languages"/></svg>翻译</div>
+            <div class="nav-item"><svg class="ic"><use href="#i-database"/></svg>数据与高级</div>
+            <div class="nav-item"><svg class="ic"><use href="#i-download"/></svg>软件更新</div>
+            <div class="nav-spacer"></div>
+            <div class="nav-version">天若 OCR · 桌面端</div>
+          </nav>
+          <div class="settings-content">
+            <div class="content-title">识别引擎</div>
+            <div class="content-desc">选择模型档位、模型位置与推理线程；带“重启生效”标记的修改将在下次启动应用。</div>
+
+            <div class="field">
+              <div class="field-label">模型档位</div>
+              <div class="field-ctl">
+                <div class="seg">
+                  <span class="seg-item">轻量<small>tiny</small></span>
+                  <span class="seg-item on">均衡<small>small</small></span>
+                  <span class="seg-item">精准<small>medium</small></span>
+                </div>
+                <div class="help">速度与准确率均衡，推荐日常使用。</div>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-label">模型目录<span class="tag-restart">重启生效</span></div>
+              <div class="field-ctl">
+                <div class="input-row">
+                  <div class="input"><span class="ph">默认：程序目录\models</span></div>
+                  <button class="btn btn-secondary" style="flex:none">浏览…</button>
+                </div>
+                <div class="help">留空使用程序旁的 models/；TIANRUO_PADDLE_MODELS 优先。</div>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-label">CPU 线程数<span class="tag-restart">重启生效</span></div>
+              <div class="field-ctl">
+                <div class="num-wrap">
+                  <div class="num-input"><span>0</span><span class="steppers"><span>▴</span><span>▾</span></span></div>
+                  <span class="num-suffix">线程</span>
+                </div>
+                <div class="help">0 表示自动（按物理核心数分配），可设置 0–256。</div>
+              </div>
+            </div>
+
+            <div class="callout">
+              <svg class="ic"><use href="#i-info"/></svg>
+              <div><b>生效范围：</b>模型档位、模型目录与 CPU 线程数在下次启动生效；输出与翻译设置保存后立即生效。</div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <span class="foot-status"><span class="dot"></span>有未保存的修改</span>
+          <span class="foot-actions">
+            <button class="btn btn-ghost">恢复默认</button>
+            <button class="btn btn-secondary">取消</button>
+            <button class="btn btn-primary">保存设置</button>
+          </span>
+        </div>
+      </div>
+    </div>
+    <p class="pane-caption"><b>条件显示规则：</b>翻译服务为「关闭」时只显示服务分段与说明；为「谷歌」时显示目标语言与隐私确认；为「百度」时再显示 AppID、密钥、测试连接与清除密钥。底栏「保存设置」仅在脏时可用；点取消/×/Esc 或切换分区不会丢草稿，放弃修改需在底栏二次确认。</p>
+  </section>
+
+  <!-- 05 Components -->
+  <section class="section" id="components">
+    <div class="section-head">
+      <span class="sec-index">05</span>
+      <div>
+        <h2>组件库 · 同一套状态与令牌</h2>
+        <p class="section-desc">按钮、输入、选择、状态与反馈统一走语义变体；原生 DragValue / ComboBox / TextEdit 与字体字形图标全部收敛。</p>
+      </div>
+    </div>
+    <div class="comp-grid">
+      <div class="comp-card">
+        <h4>按钮与图标</h4>
+        <div class="row">
+          <button class="btn btn-primary"><svg class="ic"><use href="#i-scan"/></svg>主操作 36</button>
+          <button class="btn btn-primary">保存设置</button>
+          <button class="btn btn-secondary"><svg class="ic"><use href="#i-folder"/></svg>次要 32</button>
+          <button class="btn btn-ghost"><svg class="ic"><use href="#i-edit"/></svg>幽灵 32</button>
+          <button class="btn btn-danger"><svg class="ic"><use href="#i-trash"/></svg>危险</button>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary btn-sm"><svg class="ic" style="width:14px;height:14px"><use href="#i-refresh"/></svg>重新翻译 28</button>
+          <button class="btn btn-ghost btn-sm">全部替换 28</button>
+          <button class="btn btn-primary" style="height:32px;opacity:.45">加载中…</button>
+          <button class="btn btn-disabled" disabled><svg class="ic"><use href="#i-scan"/></svg>禁用</button>
+          <span class="icon-btn" title="历史"><svg class="ic"><use href="#i-history"/></svg></span>
+          <span class="icon-btn active" title="历史（已打开）"><svg class="ic"><use href="#i-history"/></svg></span>
+          <span class="icon-btn" title="设置"><svg class="ic"><use href="#i-settings"/></svg><span class="badge-dot"></span></span>
+        </div>
+        <p class="comp-caption"><b>Primary 仅用于当前状态唯一主操作。</b>次按钮与输入框边界 1px `#7C8BA1`；悬停 `N100`；危险操作只在悬停/确认时铺浅红底；图标按钮 32/28/24 热区，名称与 tooltip 一致。</p>
+      </div>
+
+      <div class="comp-card">
+        <h4>输入、选择与开关</h4>
+        <div class="field-demo">
+          <span class="lab">模型目录</span>
+          <div class="input-row"><div class="input focus"><span>D:\Models\PP-OCRv6</span></div><button class="btn btn-secondary">浏览…</button></div>
+          <span class="help">焦点：1px #2563EB + 3px 16% 光晕。</span>
+        </div>
+        <div class="field-demo">
+          <span class="lab">目标语言</span>
+          <div class="input" style="border-color:#7C8BA1;color:var(--text)"><span style="flex:1">英文</span><svg class="ic" style="width:14px;height:14px;color:var(--text-3)"><use href="#i-chevron-down"/></svg></div>
+          <span class="help">Select 与 TextField 同高 32、同圆角 6、同边框令牌。</span>
+        </div>
+        <div class="field-demo">
+          <span class="lab">翻译密钥</span>
+          <div class="input error"><span class="ph">请输入百度翻译密钥</span></div>
+          <span class="err-text">密钥不能为空；请填写后再保存。</span>
+        </div>
+        <div class="row">
+          <span class="switch on" role="img" aria-label="开启"></span><span class="s-caption">自动复制</span>
+          <span class="switch off" role="img" aria-label="关闭"></span><span class="s-caption">合并断行</span>
+          <span class="seg" style="margin-left:auto"><span class="seg-item on">开启</span><span class="seg-item">关闭</span></span>
+        </div>
+        <p class="comp-caption"><b>Switch 关轨改用 #7C8BA1（对白 3.46:1）。</b>「重启生效」使用 Tag，不再用键帽样式；数字字段使用带单位的 NumberField（宽 88），不再是裸 DragValue。</p>
+      </div>
+
+      <div class="comp-card">
+        <h4>状态胶囊与反馈</h4>
+        <div class="row">
+          <span class="pill pill-ready"><span class="dot"></span>就绪<span class="pill-detail">均衡 small</span></span>
+          <span class="pill pill-busy"><span class="spinner"></span>正在识别… 0.8 s</span>
+          <span class="pill pill-warning"><span class="dot"></span>模型加载中…</span>
+          <span class="pill pill-danger"><span class="dot"></span>模型未加载</span>
+          <span class="pill pill-neutral"><span class="dot"></span>截图不可用</span>
+        </div>
+        <div style="margin-top:12px">
+          <div class="alert alert-danger"><svg class="ic"><use href="#i-circle-x"/></svg><div><b>未识别到文字</b>选区中可能没有清晰文字，或文字过小。已有文本已保留；请调整选区后重新截图。</div></div>
+          <div class="alert alert-warning"><svg class="ic"><use href="#i-alert"/></svg><div><b>模型加载中</b>已收到拖入的图片，模型加载完成后会自动开始识别。</div></div>
+          <div class="alert alert-info"><svg class="ic"><use href="#i-info"/></svg><div><b>隐私说明</b>文字将发送至所选翻译服务；可随时在设置中关闭。</div></div>
+        </div>
+        <div class="row" style="margin-top:12px"><span class="toast-demo"><svg class="ic"><use href="#i-check"/></svg>已复制 78 个字符</span></div>
+        <p class="comp-caption"><b>Alert 与 Toast 均带可播报语义。</b>空结果不再提供“重试同一张图”；Toast 2.4s，底部居中、不提供按钮。</p>
+      </div>
+
+      <div class="comp-card">
+        <h4>图标集与标记</h4>
+        <div class="icon-gallery">
+          <span class="icon-cell"><svg class="ic"><use href="#i-scan"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-languages"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-copy"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-history"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-settings"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-more"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-search"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-refresh"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-trash"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-edit"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-folder"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-download"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-alert"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-info"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-check"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-x"/></svg></span>
+          <span class="icon-cell"><svg class="ic"><use href="#i-file"/></svg></span>
+          <span class="icon-cell dark"><svg class="ic"><use href="#i-scan"/></svg></span>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <span class="tag">重启生效</span>
+          <span class="tag primary">已按上限调整</span>
+          <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F4</kbd>
+          <span class="code">det_limit_side_len</span>
+          <span class="tag">1,000 条</span>
+        </div>
+        <p class="comp-caption"><b>24×24 网格、1.75px 描边、圆头圆角。</b>界面不再出现 `◷ ⚙ ▧` 等字体字形；应用图标、托盘与页头品牌标共用“扫描框 + 文本线”母题。</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="footer-note">
+    <div><b>天若 OCR 桌面端 · UI 全面审计与改版设计方案 v2.0</b><br>完整审计证据、问题优先级、组件规格、状态矩阵与验收清单见 <span class="code">docs/ui-design/UI_REDESIGN_V2.md</span></div>
+    <div>本页为设计预览，示例文案仅作占位；本内容由 AI 生成，请核实后使用。</div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.demo-tab'));
+    var panes = Array.prototype.slice.call(document.querySelectorAll('.state-pane'));
+    function activate(state) {
+      tabs.forEach(function (tab) {
+        var on = tab.getAttribute('data-state') === state;
+        tab.classList.toggle('active', on);
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      panes.forEach(function (pane) {
+        pane.classList.toggle('active', pane.getAttribute('data-pane') === state);
+      });
+    }
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () { activate(tab.getAttribute('data-state')); });
+    });
+    // 允许通过 ?state=compare 直接定位某个状态，便于评审与截图。
+    var requested = new URLSearchParams(window.location.search).get('state');
+    if (requested && panes.some(function (pane) { return pane.getAttribute('data-pane') === requested; })) {
+      activate(requested);
+    }
+  })();
+</script>
+</body>
+</html>
