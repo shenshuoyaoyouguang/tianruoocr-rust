@@ -35,8 +35,9 @@
 | `c4ab5f0` | 第二轮评审修复：确认条焦点改为显式单帧信号（避免编辑字段或重开设置时误抢焦点）、查找框 Enter 改到文本事件之后处理、查找焦点同帧输入测试、目录修改保存提示测试、导入应用轮询改 `pump_until`、退出判定收成 `Shell::close_is_hide` | `main.rs`、`app/actions.rs`、`app/view.rs`、`editor.rs`、`panels/settings_modal.rs`、`shell.rs`、`tests.rs` |
 | `a622850` | 第三轮评审可选加固：查找框 `return_key(None)` 避免 Enter 先失焦再还焦导致的焦点环闪动与 IME 重置，仅在确实失焦时还焦 | `editor.rs` |
 
-### 2.1 用户可见行为变化
+**推送结果**：`feat/ui-redesign-v2` 已推送至 `origin`（`shenshuoyaoyouguang/tianruoocr-rust`），PR 创建入口：<https://github.com/shenshuoyaoyouguang/tianruoocr-rust/pull/new/feat/ui-redesign-v2>。`main` 保持与 `upstream/main` 一致（`a62b2bd`）。
 
+### 2.1 用户可见行为变化
 | 场景 | 旧行为 | 新行为 |
 |---|---|---|
 | 设置未修改 | 保存按钮可点，提示“已保存，重启后生效” | 保存按钮禁用且保持清晰禁用配色；回车也不会绕过写盘 |
